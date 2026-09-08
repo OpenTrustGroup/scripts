@@ -3,7 +3,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-"""Self-test for fuchsia-2018 CI target-test discovery and preflight.
+"""Self-test for nebula CI target-test discovery and preflight.
 
 This test exercises the optional discovery feature in ci_run.py against fixture
 image manifests in a temporary tree. It covers target-test discovery, manifest

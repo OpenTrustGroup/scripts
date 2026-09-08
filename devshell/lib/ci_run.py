@@ -13,6 +13,7 @@ import select
 import signal
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -1145,6 +1146,203 @@ class SerialQemuBackend:
             self.serial_log.close()
 
 
+class VenusSerialBackend(SerialQemuBackend):
+    # venus wires its three worlds to TCP serial ports instead of to this
+    # process' stdio: QEMU is started with "-serial tcp:localhost:5432{0,1,2}",
+    # which makes QEMU the *client* on each port. Interactive runs let
+    # run-venus spawn a soc_term server per port; a CI run has no terminal, so
+    # this backend binds all three ports itself before launching QEMU and then
+    # accepts QEMU's connections.
+    #
+    # HEE (54320) is serial0, which is the pl011 the Zircon console uses, so it
+    # carries the shell that SerialQemuBackend drives. TEE (54321) and REE
+    # (54322) are drained to their own log files: nothing reads them, and an
+    # unread socket buffer would eventually block QEMU's emulation thread.
+    WORLDS = ("hee", "tee", "ree")
+    DEFAULT_PORTS = {"hee": 54320, "tee": 54321, "ree": 54322}
+
+    def __init__(self, name, config, fuchsia_dir, logs_dir):
+        SerialQemuBackend.__init__(self, name, config, fuchsia_dir, logs_dir)
+        ports = config.get("ports", {})
+        self.ports = {}
+        for world in self.WORLDS:
+            self.ports[world] = int(ports.get(world, self.DEFAULT_PORTS[world]))
+        prefix = sanitize_id(name)
+        self.run_log_path = os.path.join(logs_dir, "{}.run.log".format(prefix))
+        self.world_log_paths = {
+            "tee": os.path.join(logs_dir, "{}.tee.log".format(prefix)),
+            "ree": os.path.join(logs_dir, "{}.ree.log".format(prefix)),
+        }
+        self.listeners = {}
+        self.sockets = {}
+        self.closed_worlds = set()
+        self.world_logs = {}
+        self.run_log = None
+
+    def run_args(self):
+        run_args = [str(arg) for arg in self.config.get("run_args", ["-H"])]
+        if "-H" not in run_args:
+            run_args.append("-H")
+        return run_args
+
+    def bind_ports(self):
+        # Bind before QEMU starts so its connect() cannot lose a race with us.
+        for world in self.WORLDS:
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                listener.bind(("127.0.0.1", self.ports[world]))
+            except OSError as error:
+                listener.close()
+                raise BackendFailure(
+                    STATUS_FAILED,
+                    "cannot bind {} serial port {}: {}; an interactive "
+                    "fx run-venus leaves a soc_term server on this port, so "
+                    "stop it before running CI".format(
+                        world, self.ports[world], error))
+            listener.listen(1)
+            self.listeners[world] = listener
+
+    def accept_ports(self, timeout_seconds):
+        deadline = time.time() + timeout_seconds
+        while self.listeners:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                pending = ", ".join(sorted(self.listeners))
+                raise BackendFailure(
+                    STATUS_TIMEOUT,
+                    "timed out waiting for QEMU to connect to the {} serial "
+                    "port(s)".format(pending))
+            fds = {listener.fileno(): world
+                   for world, listener in self.listeners.items()}
+            ready, _, _ = select.select(list(fds), [], [], min(0.5, remaining))
+            for fd in ready:
+                world = fds[fd]
+                listener = self.listeners.pop(world)
+                connection, _ = listener.accept()
+                listener.close()
+                self.sockets[world] = connection
+            if not ready and self.process.poll() is not None:
+                pending = ", ".join(sorted(self.listeners))
+                raise BackendFailure(
+                    STATUS_FAILED,
+                    "run-venus exited before connecting to the {} serial "
+                    "port(s)".format(pending))
+
+    def close_listeners(self):
+        for world in list(self.listeners):
+            try:
+                self.listeners.pop(world).close()
+            except OSError:
+                pass
+
+    def start(self):
+        if self.boot_failure:
+            raise self.boot_failure
+        if self.process:
+            return
+        boot_timeout = int(self.config.get("boot_timeout_seconds", 600))
+        try:
+            self.bind_ports()
+            self.serial_log = open(self.serial_log_path, "w", encoding="utf-8")
+            for world, path in self.world_log_paths.items():
+                self.world_logs[world] = open(path, "w", encoding="utf-8")
+            self.run_log = open(self.run_log_path, "w", encoding="utf-8")
+            cmd = [self.fx(), "run-venus"] + self.run_args()
+            self.process = subprocess.Popen(
+                cmd,
+                cwd=self.fuchsia_dir,
+                stdin=subprocess.PIPE,
+                stdout=self.run_log,
+                stderr=subprocess.STDOUT,
+                preexec_fn=os.setsid)
+            self.accept_ports(int(self.config.get("connect_timeout_seconds", 120)))
+            self.wait_for_prompt(0, boot_timeout)
+            offset = len(self.serial_data)
+            self.send("\r")
+            self.wait_for_prompt(offset, boot_timeout)
+        except (BackendFailure, OSError) as error:
+            self.close_listeners()
+            if isinstance(error, BackendFailure):
+                self.boot_failure = error
+            else:
+                self.boot_failure = BackendFailure(
+                    STATUS_FAILED, "failed to launch venus: {}".format(error))
+            raise self.boot_failure
+
+    def send(self, text):
+        connection = self.sockets.get("hee")
+        if not connection:
+            raise BackendFailure(STATUS_FAILED, "HEE serial console is not connected")
+        try:
+            connection.sendall(text.encode("utf-8"))
+        except OSError as error:
+            raise BackendFailure(
+                STATUS_FAILED, "HEE serial console write failed: {}".format(error))
+
+    def append_world(self, world, chunk):
+        log = self.world_logs.get(world)
+        if log:
+            log.write(ensure_text(chunk))
+            log.flush()
+
+    def receive(self, timeout_seconds):
+        fds = {connection.fileno(): world
+               for world, connection in self.sockets.items()
+               if world not in self.closed_worlds}
+        if not fds:
+            if timeout_seconds > 0:
+                time.sleep(timeout_seconds)
+            return False
+        ready, _, _ = select.select(list(fds), [], [], timeout_seconds)
+        if not ready:
+            return False
+        for fd in ready:
+            world = fds[fd]
+            try:
+                chunk = self.sockets[world].recv(4096)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                self.closed_worlds.add(world)
+                continue
+            if world == "hee":
+                self.append_serial(chunk)
+            else:
+                self.append_world(world, chunk)
+        return True
+
+    def read_available(self, timeout_seconds):
+        self.receive(max(0.0, timeout_seconds))
+
+    def drain_serial(self):
+        while self.receive(0):
+            pass
+
+    def extra_logs(self):
+        logs_root = os.path.dirname(self.logs_dir)
+        extra = SerialQemuBackend.extra_logs(self)
+        extra["run_log"] = os.path.relpath(self.run_log_path, logs_root)
+        for world, path in sorted(self.world_log_paths.items()):
+            extra["{}_log".format(world)] = os.path.relpath(path, logs_root)
+        return extra
+
+    def close(self):
+        try:
+            SerialQemuBackend.close(self)
+        finally:
+            self.close_listeners()
+            for world in list(self.sockets):
+                try:
+                    self.sockets.pop(world).close()
+                except OSError:
+                    pass
+            for world in list(self.world_logs):
+                self.world_logs.pop(world).close()
+            if self.run_log:
+                self.run_log.close()
+
+
 class UserbootQemuBackend:
     def __init__(self, name, config, fuchsia_dir, logs_dir):
         self.name = name
@@ -1261,7 +1459,7 @@ def run_unsupported_test(test, logs_dir):
     stdout_path, stderr_path = test_paths(test, logs_dir)
     message = (
         "backend {} is not implemented; supported backend types are local, qemu_ssh, "
-        "qemu_serial, and qemu_userboot\n"
+        "qemu_serial, venus_serial, and qemu_userboot\n"
     ).format(test["backend"])
     write_logs(stdout_path, stderr_path, "", message)
     return make_result(test, STATUS_UNSUPPORTED, 0.0, None, message.strip(),
@@ -1316,6 +1514,10 @@ def run_test_once(manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_b
     if backend_type == "qemu_serial":
         qemu = serial_backends.setdefault(
             backend_name, SerialQemuBackend(backend_name, backend, fuchsia_dir, logs_dir))
+        return qemu.run_test(test)
+    if backend_type == "venus_serial":
+        qemu = serial_backends.setdefault(
+            backend_name, VenusSerialBackend(backend_name, backend, fuchsia_dir, logs_dir))
         return qemu.run_test(test)
     if backend_type == "qemu_userboot":
         qemu = UserbootQemuBackend(backend_name, backend, fuchsia_dir, logs_dir)
@@ -1411,7 +1613,8 @@ def junit_metadata_text(result):
         "exit_code: {}".format(result["exit_code"]),
         "failure_reason: {}".format(result["failure_reason"] or ""),
     ]
-    for key in ("stdout", "stderr", "qemu_log", "health_log", "serial_log"):
+    for key in ("stdout", "stderr", "qemu_log", "health_log", "serial_log",
+                "run_log", "tee_log", "ree_log"):
         if result.get(key):
             lines.append("{}: {}".format(key, result[key]))
     return "\n".join(lines)
@@ -1577,7 +1780,7 @@ def print_summary(report):
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Run fuchsia-2018 CI tests.")
+    parser = argparse.ArgumentParser(description="Run nebula CI tests.")
     parser.add_argument("--fuchsia-dir", required=True)
     parser.add_argument("--manifest")
     parser.add_argument("--out-dir")
@@ -1588,7 +1791,7 @@ def parse_args(argv):
     parser.add_argument("--shard",
                         help="run one named shard from the selected suite")
     parser.add_argument("--discover-tests", action="store_true",
-                        help="discover target tests from built 2018 image manifests")
+                        help="discover target tests from built image manifests")
     parser.add_argument("--check-discovered-tests", action="store_true",
                         help="fail preflight when direct target binaries are missing from built manifests")
     parser.add_argument("--write-discovered-tests",

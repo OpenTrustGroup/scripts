@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "default_suite": "host_smoke",
+  "defaults": {
+    "backend": "host",
+    "parser": "exitcode",
+    "required": true,
+    "timeout_seconds": 30
+  },
+  "backends": {
+    "host": {
+      "type": "local",
+      "description": "Runs a host command from the nebula checkout."
+    },
+    "venus-serial": {
+      "type": "venus_serial",
+      "description": "Boots venus through fx run-venus -H -z -9 and runs commands on the HEE serial console.",
+      "run_args": [
+        "-H",
+        "-z",
+        "-9"
+      ],
+      "ports": {
+        "hee": 54320,
+        "tee": 54321,
+        "ree": 54322
+      },
+      "connect_timeout_seconds": 120,
+      "boot_timeout_seconds": 600,
+      "prompt": "$ ",
+      "shutdown_command": "dm shutdown",
+      "qemu_exit_timeout_seconds": 15
+    }
+  },
+  "suites": {
+    "host_smoke": {
+      "description": "Minimal host-only smoke suite for the ci-run entry point.",
+      "members": [
+        "ci.selftest.python",
+        "ci.selftest.discovery"
+      ]
+    },
+    "venus_all": {
+      "description": "Aggregates every nebula CI test for shard-based execution.",
+      "members": [
+        "ci.selftest.python",
+        "ci.selftest.discovery",
+        "target.serial.true"
+      ],
+      "shards": {
+        "host": {
+          "description": "Runs host-only tests.",
+          "backend": "host"
+        },
+        "serial": {
+          "description": "Runs HEE serial-console target tests.",
+          "backend": "venus-serial"
+        }
+      }
+    }
+  },
+  "tests": [
+    {
+      "id": "ci.selftest.python",
+      "name": "Host Python availability",
+      "description": "Verifies that the runner can execute a host command and record logs.",
+      "command": [
+        "python3",
+        "--version"
+      ]
+    },
+    {
+      "id": "ci.selftest.discovery",
+      "name": "CI discovery and preflight self-test",
+      "description": "Validates target-test discovery and --check-discovered-tests preflight against fixture image manifests.",
+      "command": [
+        "python3",
+        "scripts/devshell/tests/ci_run_discovery_test.py"
+      ]
+    },
+    {
+      "id": "target.serial.true",
+      "name": "QEMU serial target command smoke",
+      "description": "Verifies that venus boots and the HEE serial console can execute a target command.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "target-smoke"
+      ],
+      "timeout_seconds": 30,
+      "command": "true"
+    }
+  ]
+}

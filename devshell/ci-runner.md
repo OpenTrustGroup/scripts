@@ -1,0 +1,173 @@
+# nebula CI Runner
+
+`fx ci-run` is the nebula CI entry point for local and Jenkins runs. It uses a
+manifest and stable artifacts first, so a suite is reproducible from the
+checkout without a Jenkins job definition.
+
+```sh
+fx ci-run --list
+fx ci-run --dry-run --suite host_smoke
+fx ci-run --suite host_smoke --out-dir out/ci
+fx ci-run --suite venus_all --out-dir out/ci --junit
+fx ci-run --suite venus_all --shard host --out-dir out/ci
+fx ci-run --test target.serial.true --out-dir out/ci
+```
+
+The default manifest is `scripts/devshell/ci-manifest.json`. Each test entry
+defines `id`, `command`, `backend`, `parser`, `timeout_seconds`, and `required`,
+and may set `disabled` to skip the test. Suites list exact test ids or
+shell-style wildcard patterns. Suites may also define named `shards` that filter
+their members by backend, environment, shard tag, or member pattern. The initial
+suite inventory is:
+
+* `host_smoke`: host-only runner self-tests, including `ci.selftest.discovery`
+  which validates target-test discovery and `--check-discovered-tests`
+  preflight.
+* `venus_all`: aggregate suite with `host` and `serial` shards.
+
+## Backends
+
+The `local` backend runs host commands from the checkout root.
+
+The `venus_serial` backend drives a headless venus through the HEE serial
+console. venus wires its three worlds to TCP serial ports rather than to this
+process' stdio, and QEMU is the *client* on each port, so the backend binds all
+three ports itself before launching `fx run-venus -H -z -9`, then accepts QEMU's
+connections:
+
+| world | port  | QEMU serial | role                                    |
+|-------|-------|-------------|-----------------------------------------|
+| hee   | 54320 | serial0     | the Zircon console; carries the shell   |
+| tee   | 54321 | serial1     | drained to a log                        |
+| ree   | 54322 | serial2     | drained to a log                        |
+
+Only HEE is driven. TEE and REE are drained to their own log files because
+nothing reads them and a full socket buffer would eventually stall QEMU's
+emulation thread. Completion is detected by injecting a per-command marker,
+which is re-sent if the console goes idle without it appearing.
+
+The backend's `run_args` are `["-H", "-z", "-9"]`, and both `-z` and `-9` are
+required to reach a shell at all:
+
+* without `-z` (`active_hyp=on`) the TEE panics during boot with
+  `DEBUG ASSERT FAILED at trusty/lk/trusty/lib/hyp/vmexit.cpp:308:
+  arm64_get_bootmode() == BOOTMODE_QEMU_AHYP` -- this build of the TEE only
+  runs in A-HYP mode;
+* without `-9` (`-cpu cortex-a710`) HEE stops at `ChooseDefaultGuest` a few
+  seconds into boot and the console never becomes interactive.
+
+With both, the HEE shell prompt arrives at about 6 s.
+
+These port numbers are also hard-coded in `run-venus`, so the manifest's `ports`
+block must match it. An interactive `fx run-venus` leaves a `soc_term` server
+listening on each of them; stop those before running CI or the backend fails to
+bind. The legacy `expect` suite is unaffected: it picks its own ports derived
+from the expect process' pid.
+
+`run-venus -H` (headless) skips the serial terminals and the `nc -z` port probe,
+and does not freeze the CPU at startup. The probe matters: with the backend's
+listeners already bound it would succeed without spawning `soc_term`, but each
+probe consumes one `accept()` that the backend cannot tell apart from QEMU's own
+connection.
+
+The `qemu_ssh`, `qemu_serial`, and `qemu_userboot` backends are carried over from
+the upstream runner unchanged. nebula's manifest does not use them, and their
+default image-manifest paths are still garnet-x64 shaped.
+
+The supported parsers are:
+
+* `exitcode`: exit status 0 is success.
+* `zircon_kernel_ut`: parses `k ut` output into per-case results.
+* `success_string`: requires a configured `success_string` in combined output.
+
+## No retries
+
+Retries are forbidden. Each test runs exactly once, and the runner rejects any
+manifest that sets `retry_count` or `retry_on_timeout`. A flaky test must be
+fixed, not masked by re-running it. A test that cannot be made reliable in this
+environment may set `disabled: true` with a `disabled_reason`; it is then
+skipped -- not run and not counted as a failure -- rather than gating CI, and
+the reason is recorded in the report.
+
+## Shards
+
+To run one shard from one suite, use:
+
+```sh
+fx ci-run --suite venus_all --shard host --out-dir out/ci
+```
+
+`--shard` requires exactly one `--suite` and cannot be combined with `--test`.
+Shard ordering is deterministic because suite members and wildcard matches are
+resolved in sorted order before shard filtering.
+
+To add a new test, choose a stable dotted id tied to the subsystem, add a test
+object under `tests`, and add that id to one or more suites. Use an exact id
+when the suite is meant to remain small and use a wildcard only for deliberate
+bulk selection. Mark a test `required: false` only when failure should not fail
+the CI command, and include enough description for local reproduction.
+
+## Artifacts
+
+Each run writes `report.json` plus per-test logs below `logs/` in the selected
+output directory. Report schema version 1 records run id, manifest path, timing,
+selected suites/tests, total/pass/fail/skip/timeout/unsupported counts,
+required-failed count, selected shard, and per-test command, status, duration,
+timeout, exit code, failure reason, suite membership, shard tags, environment,
+and log paths. A `venus_serial` test also records the HEE serial log, the TEE
+and REE world logs, and the `run-venus` stdout log, for passing and failing runs
+alike.
+
+The command exits with status 0 only when every required test passes.
+
+For Jenkins, run:
+
+```sh
+fx ci-run --suite <name> --out-dir out/ci --junit
+```
+
+Archive these paths from the workspace:
+
+* `out/ci/report.json`
+* `out/ci/junit.xml`
+* `out/ci/logs/**`
+
+`--junit` writes `out/ci/junit.xml`. Use `--junit-output <path>` to choose a
+different XML path relative to `out/ci`, or pass an absolute path. JUnit
+`failure` elements represent failed tests, `error` elements represent timeouts,
+and `skipped` elements represent skipped or unsupported tests. Each testcase
+contains properties for suite, test id, backend, parser, command, timeout,
+duration, status, exit code, required status, and failure reason. The
+`system-out` section repeats the same metadata and the relevant log paths so a
+developer can reproduce a Jenkins failure with:
+
+```sh
+fx ci-run --test <test-id> --out-dir out/ci/repro --junit
+```
+
+## Relationship to the legacy expect suite
+
+`fx run-venus -c all` and the scripts under `scripts/devshell/expects/` are
+unchanged and remain the reference boot/regression suite. `fx ci-run` does not
+replace them, does not call them, and does not share their ports. Both must
+keep passing.
+
+That suite needs the same flags: `fx run-venus -c all -z -9`. `HEE-BOOT.exp`
+then passes in about 6 s. `REE-BOOT.exp` waits for Linux on serial2, which in
+A-HYP mode is not where the SOS guest's console goes, so it times out; that is
+independent of `fx ci-run`.
+
+## Optional target-test discovery
+
+Discovery reads built image manifests and reports tests present in the image but
+missing from the manifest. It is a review aid and a preflight check, not a
+replacement for the hand-written suites:
+
+```sh
+fx ci-run --list --discover-tests
+fx ci-run --suite venus_all --check-discovered-tests
+```
+
+The manifest paths it reads are still the upstream garnet-x64 ones, so on nebula
+discovery finds nothing until they are pointed at nebula's image manifests. No
+suite depends on it.
