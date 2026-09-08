@@ -90,7 +90,17 @@ declare EXPECT_CPIDS=()
 declare EXPECT_JOBS="1"
 # - start QEMU with release version.
 export USE_RELEASE="false"
-declare QEMU_ZIRCON_KERNEL_PATH="${FUCHSIA_DIR}/out/venus-hee/arm64/bootdata-combo-qemu-virt.bin"
+# The HEE image follows the configured zircon project: `fx set-venus` builds
+# into out/${zircon_project}/${arch}, so hardcoding out/venus-hee here makes a
+# second HEE project build fine and then boot the other project's stale image,
+# silently.  venus-tee is the exception: it is a TEE-only project, so a
+# `fx set-venus venus-tee` run still needs venus-hee's normal world.
+declare QEMU_HEE_PROJECT="${ZIRCON_PROJECT}"
+if [[ "${QEMU_HEE_PROJECT}" == "venus-tee" ]]; then
+  QEMU_HEE_PROJECT="venus-hee"
+fi
+declare QEMU_HEE_IMAGE_DIR="${FUCHSIA_DIR}/out/${QEMU_HEE_PROJECT}/${FUCHSIA_ARCH}"
+declare QEMU_ZIRCON_KERNEL_PATH="${QEMU_HEE_IMAGE_DIR}/bootdata-combo-qemu-virt.bin"
 declare QEMU_TEE_KERNEL_PATH="${FUCHSIA_DIR}/out/venus-tee/arm64/bootdata-combo-qemu-virt.bin"
 declare QEMU_OPTEE_KERNEL_PATH="${FUCHSIA_DIR}/prebuilts/optee/tee-pager_v2.bin"
 declare QEMU_VMID="1"
@@ -211,7 +221,7 @@ while getopts "ac:C:deg:Hi:j:l:m:no:p:q:rs:tT9xyzu" opt; do
       ;;
     r)
       export USE_RELEASE="true"
-      QEMU_ZIRCON_KERNEL_PATH="${FUCHSIA_DIR}/out/venus-hee/arm64/bootdata-combo-qemu-virt-rel.bin"
+      QEMU_ZIRCON_KERNEL_PATH="${QEMU_HEE_IMAGE_DIR}/bootdata-combo-qemu-virt-rel.bin"
       QEMU_TEE_KERNEL_PATH="${FUCHSIA_DIR}/out/venus-tee/arm64/bootdata-combo-qemu-virt-rel.bin"
       ;;
     s)
@@ -286,7 +296,10 @@ wait-for-ports() {
 
 relink_atf_images() {
   # relink images. link to correct(debug/release) path.
-local regex='venus-[ht]ee'
+# Any venus project needs the relink, not just venus-hee/venus-tee: without it
+# bl32/bl33 keep build-atf's defaults, which are the bootfs-less
+# qemu-zircon.bin, and BL32 wedges before the normal world ever starts.
+local regex='^venus-'
 
 if [[ "${ZIRCON_PROJECT}" =~ ${regex} ]]; then
   if [[ ! -e "${QEMU_ZIRCON_KERNEL_PATH}" ]]; then
