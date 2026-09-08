@@ -56,6 +56,7 @@ declare QEMU_INITRD_ARGS="${FUCHSIA_BUILD_DIR}/user.bootfs-qemu"
 declare QEMU_FUCHSIA_ARGS=""
 declare QEMU_RUN_CHECK=""
 declare DUMP_LOGS_ON_ERROR="false"
+declare QEMU_HEADLESS="false"
 declare QEMU_DEBUG_FLAGS="-s -S" # -s: -gdb tcp::1234, -S: freeze CPU at startup
 declare QEMU_VIRTIO_NET_FLAGS="-net none"
 declare QEMU_VIRTIO_NET_ENABLE="false"
@@ -136,6 +137,9 @@ usage() {
   printf '                run hee/ree cmd on QEMU with optional timeout. ex. -r "ree:ls -all:10"\n'
   printf '  -d            dump QEMU HEE/REE/TEE logs on errors (ONLY works with -c)\n'
   printf '  -e            tee only. (running with 2 systems (tee and ree)\n'
+  printf '  -H            headless: do not spawn serial terminals and do not\n'
+  printf '                freeze the CPU at startup. The caller is expected to\n'
+  printf '                already be listening on the HEE/TEE/REE serial ports.\n'
   printf '  -i {image path} specify an image to be attached as SCSI disk\n'
   printf '  -m            enable QEMU host file-sharing via 9p.\n'
   printf '  -n            enable QEMU networking via tun/tap.\n'
@@ -154,7 +158,7 @@ usage() {
   printf '  -u            booting Android system (if A-HYP mode, SOS will be Android)\n'
 }
 
-while getopts "ac:C:deg:i:j:l:m:no:p:q:rs:tT9xyzu" opt; do
+while getopts "ac:C:deg:Hi:j:l:m:no:p:q:rs:tT9xyzu" opt; do
   case "${opt}" in
     a)
       CMDLINE+="aslr.disable=true "
@@ -176,6 +180,10 @@ while getopts "ac:C:deg:i:j:l:m:no:p:q:rs:tT9xyzu" opt; do
       ;;
     g)
       QEMU_GIC_VERSION="${OPTARG}"
+      ;;
+    H)
+      QEMU_HEADLESS="true"
+      QEMU_DEBUG_FLAGS=""
       ;;
     i)
       QEMU_SCSI_IMAGE="${OPTARG}"
@@ -452,8 +460,9 @@ else
   CMDLINE+="${EARLYCON_REAL_UART} "
 fi
 
-# Do not pass "TERM=xterm-256color" to expect
-if [[ -z "${QEMU_RUN_CHECK}" ]] && [[ -n $TERM ]]; then
+# Do not pass "TERM=xterm-256color" to expect, nor to a headless consumer
+if [[ -z "${QEMU_RUN_CHECK}" ]] && [[ "${QEMU_HEADLESS}" = "false" ]] &&
+   [[ -n $TERM ]]; then
   CMDLINE+="TERM=$TERM "
 fi
 
@@ -467,9 +476,16 @@ fi
 
 #############################################################################
 # if not test, then run the terminal.
-run-help
+#
+# A headless run has no terminal to print into, and its caller already listens
+# on the three serial ports. Probing them here with "nc -z" would consume one
+# accept() per port from that listener, which the caller cannot tell apart from
+# QEMU's own connection, so skip the terminals and the probe entirely.
+if [[ "${QEMU_HEADLESS}" = "false" ]]; then
+  run-help
+fi
 
-if [[ "${QEMU_RUN_CHECK}" = "" ]]; then
+if [[ "${QEMU_RUN_CHECK}" = "" ]] && [[ "${QEMU_HEADLESS}" = "false" ]]; then
   launch-terminal 54320 "HEE"
   launch-terminal 54322 "REE"
   launch-terminal 54321 "TEE"
