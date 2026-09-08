@@ -94,16 +94,21 @@ def host_buildtools_platform():
     raise CiRunError("unsupported host platform {}".format(sys.platform))
 
 
-def config_target_arch(fuchsia_dir):
-    """Reads FUCHSIA_ARCH from the build .config, defaulting to x64."""
+def config_value(fuchsia_dir, key, default):
+    """Reads one `fx set' variable from the build .config."""
     try:
         with open(os.path.join(fuchsia_dir, ".config")) as config_file:
             for line in config_file:
-                if line.startswith("FUCHSIA_ARCH"):
+                if line.startswith(key):
                     return line.split("=", 1)[1].strip().strip("'\"")
     except OSError:
         pass
-    return "x64"
+    return default
+
+
+def config_target_arch(fuchsia_dir):
+    """Reads FUCHSIA_ARCH from the build .config, defaulting to x64."""
+    return config_value(fuchsia_dir, "FUCHSIA_ARCH", "x64")
 
 
 def drop_kvm_for_foreign_arch(run_args, fuchsia_dir):
@@ -115,12 +120,34 @@ def drop_kvm_for_foreign_arch(run_args, fuchsia_dir):
 
 
 def default_system_image_manifest(fuchsia_dir):
-    return os.path.join(fuchsia_dir, "out", "garnet-x64", "obj", "build", "images",
-                        "system_image.manifest")
+    """The manifest of what lands under /system.
+
+    This tree has no //build/images: /system is a second bootfs assembled by
+    //build/bootfs from the manifest that finalize_manifests writes at the root
+    of the build directory, so read that rather than the packaged system image
+    of a tree that builds one.  The finalized per-product variants alongside it
+    are what the images are cut from, and the release variant deliberately
+    drops test-tagged entries; the unsuffixed manifest is the whole inventory,
+    which is what a preflight check wants to compare against.
+    """
+    build_dir = config_value(fuchsia_dir, "FUCHSIA_BUILD_DIR", None)
+    if not build_dir:
+        build_dir = os.path.join("out", config_target_arch(fuchsia_dir))
+    return os.path.join(fuchsia_dir, build_dir, "system.manifest")
 
 
 def default_bootfs_manifest(fuchsia_dir):
-    return os.path.join(fuchsia_dir, "out", "build-zircon", "build-x64", "bootfs.manifest")
+    """The manifest of what lands under /boot.
+
+    The Zircon build directory is named for the project `fx set-venus' chose,
+    not for the target architecture; a venus tree has no build-arm64 bootfs to
+    read.
+    """
+    project = config_value(fuchsia_dir, "ZIRCON_PROJECT", None)
+    if not project:
+        project = config_target_arch(fuchsia_dir)
+    return os.path.join(fuchsia_dir, "out", "build-zircon",
+                        "build-{}".format(project), "bootfs.manifest")
 
 
 def sanitize_id(value):
