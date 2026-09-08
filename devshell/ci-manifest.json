@@ -45,7 +45,11 @@
       "members": [
         "ci.selftest.python",
         "ci.selftest.discovery",
-        "target.serial.true"
+        "target.serial.true",
+        "target.rust.bitflags",
+        "target.rust.fdio",
+        "target.rust.fuchsia_runtime",
+        "target.rust.fuchsia_syslog"
       ],
       "shards": {
         "host": {
@@ -90,6 +94,66 @@
       ],
       "timeout_seconds": 30,
       "command": "true"
+    },
+    {
+      "id": "target.rust.bitflags",
+      "name": "bitflags shim unit tests",
+      "description": "Runs the bitflags compatibility shim's unit tests on the target.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-shim"
+      ],
+      "timeout_seconds": 60,
+      "command": [
+        "/system/test/rust/bitflags_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.fdio",
+      "name": "fdio shim unit tests",
+      "description": "Runs the fdio compatibility shim's unit tests on the target.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-shim"
+      ],
+      "timeout_seconds": 60,
+      "command": [
+        "/system/test/rust/fdio_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.fuchsia_runtime",
+      "name": "fuchsia_runtime shim unit tests",
+      "description": "Runs the fuchsia_runtime compatibility shim's unit tests on the target.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-shim"
+      ],
+      "timeout_seconds": 60,
+      "command": [
+        "/system/test/rust/fuchsia_runtime_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.fuchsia_syslog",
+      "name": "fuchsia_syslog shim unit tests",
+      "description": "Runs the fuchsia_syslog compatibility shim's unit tests on the target.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-shim"
+      ],
+      "timeout_seconds": 60,
+      "command": [
+        "/system/test/rust/fuchsia_syslog_lib_test"
+      ]
     }
   ]
 }
