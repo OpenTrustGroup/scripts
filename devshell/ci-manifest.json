@@ -46,8 +46,13 @@
         "ci.selftest.python",
         "ci.selftest.discovery",
         "target.serial.true",
+        "target.rust.async_utils",
         "target.rust.bitflags",
         "target.rust.fdio",
+        "target.rust.fidl",
+        "target.rust.fuchsia_async",
+        "target.rust.fuchsia_component",
+        "target.rust.fuchsia_component_servicefs",
         "target.rust.fuchsia_runtime",
         "target.rust.fuchsia_syslog"
       ],
@@ -153,6 +158,81 @@
       "timeout_seconds": 60,
       "command": [
         "/system/test/rust/fuchsia_syslog_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.fuchsia_async",
+      "name": "fuchsia_async unit tests",
+      "description": "Runs the modern async executor's unit tests on the target.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-modern"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/fuchsia_async_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.async_utils",
+      "name": "async_utils unit tests",
+      "description": "Runs the async_utils crate's unit tests on the target.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-modern"
+      ],
+      "timeout_seconds": 60,
+      "command": [
+        "/system/test/rust/async_utils_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.fidl",
+      "name": "FIDL v2 runtime unit tests",
+      "description": "Runs the modern FIDL runtime's encoder, client and server unit tests on the target.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-modern"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/fidl_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.fuchsia_component",
+      "name": "fuchsia_component shim unit tests",
+      "description": "Runs the fuchsia_component compatibility shim's unit tests on the target.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-shim"
+      ],
+      "timeout_seconds": 60,
+      "command": [
+        "/system/test/rust/fuchsia_component_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.fuchsia_component_servicefs",
+      "name": "ServiceFs legacy zxrio bridge",
+      "description": "Drives ServiceFs over a raw channel to check it still answers the 2018 zxrio protocol: a stat reply that echoes the request op, an unmount ioctl, and the connection's shutdown.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-shim"
+      ],
+      "timeout_seconds": 60,
+      "command": [
+        "/system/test/rust/fuchsia_component_servicefs_runtime_surface_tests"
       ]
     }
   ]
