@@ -65,7 +65,11 @@
         "target.rust.zenoh_session_vsock",
         "target.rust.zenoh_transport_lib",
         "target.rust.zenoh_transport_vsock",
-        "target.rust.zenoh_util"
+        "target.rust.zenoh_util",
+        "target.zircon.pager",
+        "target.zircon.runtests.core_smoke",
+        "target.zircon.stream",
+        "zircon.kernel.all"
       ],
       "shards": {
         "host": {
@@ -423,6 +427,78 @@
       "timeout_seconds": 240,
       "command": [
         "/system/test/rust/zenoh_util_lib_test"
+      ]
+    },
+    {
+      "id": "target.zircon.runtests.core_smoke",
+      "name": "Zircon core test smoke",
+      "description": "Runs three cheap core tests so a regression in runtests itself, or in the /system/test/core install, is caught apart from the pager and stream tests.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zircon-core"
+      ],
+      "timeout_seconds": 180,
+      "command": [
+        "runtests",
+        "-t",
+        "event-pair-test,fifo-test,handle-wait-test",
+        "/system/test/core"
+      ]
+    },
+    {
+      "id": "target.zircon.pager",
+      "name": "Kernel user pager core test",
+      "description": "Runs the core pager test: pager creation and detach, supply and read faults, commit, decommit and eviction, and the pager-backed VMO clone paths. Only the venus-ci project builds the kernel with WITH_USER_PAGER, so only there is the binary installed.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zircon-core"
+      ],
+      "timeout_seconds": 180,
+      "command": [
+        "runtests",
+        "-t",
+        "pager-test",
+        "/system/test/core"
+      ]
+    },
+    {
+      "id": "target.zircon.stream",
+      "name": "VMO stream core test",
+      "description": "Runs the core stream test: zx_stream_create and the readv, writev and seek surface over a VMO. Gated the same way as the pager test, on WITH_VMO_STREAMS.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zircon-core"
+      ],
+      "timeout_seconds": 180,
+      "command": [
+        "runtests",
+        "-t",
+        "stream-test",
+        "/system/test/core"
+      ]
+    },
+    {
+      "id": "zircon.kernel.all",
+      "name": "Kernel unit tests",
+      "description": "Runs the in-kernel unit tests from the debug console. The vm suite among them covers the page list and the page queues this port changes, which no user-space test reaches directly.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "parser": "zircon_kernel_ut",
+      "shard_tags": [
+        "serial",
+        "kernel"
+      ],
+      "timeout_seconds": 240,
+      "command": [
+        "k",
+        "ut",
+        "all"
       ]
     }
   ]
