@@ -1034,15 +1034,13 @@ class SerialQemuBackend:
         self.wait_until(lambda: prompt in bytes(self.serial_data[offset:]),
                         timeout_seconds, "serial shell prompt")
 
-    def wait_for_marker(self, predicate, marker_cmd, timeout_seconds):
-        # Like wait_until, but if the serial console goes quiet without the
-        # completion marker appearing, the marker echo was dropped or corrupted
-        # on the wire; re-send it (idempotent: the command does not re-run and
-        # the saved exit status is reprinted) and keep waiting.
+    def wait_for_marker(self, predicate, timeout_seconds):
+        # Like wait_until, but waits for the completion marker rather than a
+        # prompt. Nothing is written to the console while waiting: a silent
+        # console does not distinguish a marker echo lost on the wire from a
+        # test that simply prints nothing for a while, and anything typed
+        # during a run is read by the running test rather than by the shell.
         deadline = time.time() + timeout_seconds
-        idle_resend_after = 8
-        last_len = len(self.serial_data)
-        last_change = time.time()
         while time.time() < deadline:
             if predicate():
                 return
@@ -1054,16 +1052,6 @@ class SerialQemuBackend:
                     STATUS_FAILED,
                     "QEMU exited before serial command completion marker")
             self.read_available(min(0.2, max(0.0, deadline - time.time())))
-            now = time.time()
-            if len(self.serial_data) != last_len:
-                last_len = len(self.serial_data)
-                last_change = now
-            elif now - last_change >= idle_resend_after:
-                try:
-                    self.send(marker_cmd)
-                except BackendFailure:
-                    pass
-                last_change = now
         if predicate():
             return
         raise BackendFailure(
@@ -1098,7 +1086,11 @@ class SerialQemuBackend:
                                  int(self.config.get("prompt_timeout_seconds", 30)))
             offset = len(self.serial_data)
             command_offset = offset
-            marker = "__CI_DONE_{}__".format(uuid.uuid4().hex)
+            # Eight hex digits are unique enough within a run, and keep the
+            # command line short: the console's line editor scrolls a line
+            # wider than the terminal by redrawing it on every keystroke, so
+            # each extra character costs another full redraw on the wire.
+            marker = "__CI_DONE_{}__".format(uuid.uuid4().hex[:8])
             marker_re = re.compile(re.escape(marker).encode("utf-8") + rb"(\d+)")
             match_holder = [None]
 
@@ -1110,14 +1102,12 @@ class SerialQemuBackend:
                 return False
 
             command = self.serial_command_text(test["command"])
-            # Save the command's exit status in a shell variable so the marker
-            # echo can be re-sent verbatim if the serial line corrupts it,
-            # without re-running the command or losing its real exit code.
+            # Save the command's exit status in a shell variable, so that the
+            # echo cannot clobber it however the line is split.
             rc_var = "__ci_rc"
-            marker_cmd = "echo {}${{{}}}\r".format(marker, rc_var)
-            self.send("{}; {}=$?; {}".format(command, rc_var, marker_cmd))
-            self.wait_for_marker(saw_marker, marker_cmd,
-                                 int(test.get("timeout_seconds", 30)))
+            self.send("{}; {}=$?; echo {}${{{}}}\r".format(
+                command, rc_var, marker, rc_var))
+            self.wait_for_marker(saw_marker, int(test.get("timeout_seconds", 30)))
             output = clean_text(bytes(self.serial_data[offset:]))
             exit_code = int(match_holder[0].group(1))
         except BackendFailure as error:
