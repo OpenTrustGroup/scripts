@@ -54,7 +54,18 @@
         "target.rust.fuchsia_component",
         "target.rust.fuchsia_component_servicefs",
         "target.rust.fuchsia_runtime",
-        "target.rust.fuchsia_syslog"
+        "target.rust.fuchsia_syslog",
+        "target.rust.tokio_runtime_spike",
+        "target.rust.zenoh_buffers",
+        "target.rust.zenoh_crypto",
+        "target.rust.zenoh_keyexpr",
+        "target.rust.zenoh_link_vsock",
+        "target.rust.zenoh_protocol",
+        "target.rust.zenoh_runtime",
+        "target.rust.zenoh_session_vsock",
+        "target.rust.zenoh_transport_lib",
+        "target.rust.zenoh_transport_vsock",
+        "target.rust.zenoh_util"
       ],
       "shards": {
         "host": {
@@ -66,6 +77,18 @@
           "backend": "venus-serial"
         }
       }
+    },
+    "zenoh_crate_smoke": {
+      "description": "Runs the upstream unit tests of the portable zenoh crates that the Fuchsia-native zenoh node reuses verbatim (OT-69).",
+      "members": [
+        "target.rust.zenoh_buffers",
+        "target.rust.zenoh_crypto",
+        "target.rust.zenoh_keyexpr",
+        "target.rust.zenoh_protocol",
+        "target.rust.zenoh_runtime",
+        "target.rust.zenoh_transport_lib",
+        "target.rust.zenoh_util"
+      ]
     }
   },
   "tests": [
@@ -233,6 +256,173 @@
       "timeout_seconds": 60,
       "command": [
         "/system/test/rust/fuchsia_component_servicefs_runtime_surface_tests"
+      ]
+    },
+    {
+      "id": "target.rust.tokio_runtime_spike",
+      "name": "tokio runtime and reactor on Fuchsia",
+      "description": "Guards the fdio pipe2 O_NONBLOCK fix and the tokio runtime surface a zenoh vsock link depends on: the multi-threaded scheduler, the time driver, the I/O driver, and the reactor over a zx::socket wrapped as an fdio fd (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/tokio_runtime_spike"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_link_vsock",
+      "name": "zenoh vsock link",
+      "description": "Drives zenoh's vsock link against a fake HostVsockEndpoint: FIDL control plane on fuchsia_async, connection bytes on tokio, covering the read_exact shape zenoh reads in and end-of-stream on peer close (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 300,
+      "command": [
+        "/system/test/rust/zenoh_link_vsock_test"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_transport_vsock",
+      "name": "zenoh transport over vsock",
+      "description": "Opens a zenoh transport between two TransportManagers across the vsock link, over a loopback HostVsockEndpoint: covers the InitSyn/InitAck/OpenSyn/OpenAck handshake and the batched message path through zenoh-transport, zenoh-link and zenoh-config (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 300,
+      "command": [
+        "/system/test/rust/zenoh_transport_vsock_test"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_session_vsock",
+      "name": "zenoh session over vsock",
+      "description": "Opens two zenoh sessions across the vsock link over a loopback HostVsockEndpoint and routes a sample from a publisher to a subscriber, covering the whole zenoh facade above the transport (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 300,
+      "command": [
+        "/system/test/rust/zenoh_session_vsock_test"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_buffers",
+      "name": "zenoh-buffers crate unit tests",
+      "description": "Runs the upstream zenoh-buffers unit tests on target: ZBuf/ZSlice reader and writer round-trips over the portable buffer types (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/zenoh_buffers_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_crypto",
+      "name": "zenoh-crypto crate unit tests",
+      "description": "Runs the upstream zenoh-crypto unit tests on target: BlockCipher encrypt and decrypt round-trips seeded from the PseudoRng (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/zenoh_crypto_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_keyexpr",
+      "name": "zenoh-keyexpr crate unit tests",
+      "description": "Runs the upstream zenoh-keyexpr unit tests on target: key-expression canonicalization and validation, intersection and inclusion, and the keyexpr-tree implementations (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/zenoh_keyexpr_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_protocol",
+      "name": "zenoh-protocol crate unit tests",
+      "description": "Runs the upstream zenoh-protocol unit tests on target: wire-expression, locator and endpoint parsing plus the protocol message constructors that the codec encodes (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/zenoh_protocol_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_runtime",
+      "name": "zenoh-runtime crate unit tests",
+      "description": "Runs the upstream zenoh-runtime unit test on target: ZRuntime::block_in_place must panic rather than block a runtime worker thread (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/zenoh_runtime_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_transport_lib",
+      "name": "zenoh-transport crate unit tests",
+      "description": "Runs the upstream zenoh-transport unit tests on target: establishment cookie and extension negotiation, sequence numbering, reliability windows and the batching pipeline, all below the link layer the vsock transport test drives. tx_pipeline_flow is skipped: it drops the producer as soon as the last message is pushed, which disables the pipeline, so a consumer still draining the largest payloads gets None from pull() and panics on the unwrap. Whether it passes depends on the consumer winning that race, which it does not under emulation (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 180,
+      "command": [
+        "/system/test/rust/zenoh_transport_lib_test",
+        "--skip",
+        "common::pipeline::tests::tx_pipeline_flow"
+      ]
+    },
+    {
+      "id": "target.rust.zenoh_util",
+      "name": "zenoh-util crate unit tests",
+      "description": "Runs the upstream zenoh-util unit tests on target: time-range and time-expression parsing, and the timer's one-shot and periodic event delivery. The timer test sleeps for about 40 seconds of wall clock, hence the longer timeout (OT-69).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 240,
+      "command": [
+        "/system/test/rust/zenoh_util_lib_test"
       ]
     }
   ]
