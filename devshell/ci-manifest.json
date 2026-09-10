@@ -43,11 +43,11 @@
     "venus_all": {
       "description": "Aggregates every nebula CI test for shard-based execution.",
       "members": [
-        "ci.selftest.python",
         "ci.selftest.discovery",
-        "target.serial.true",
+        "ci.selftest.python",
         "target.rust.async_utils",
         "target.rust.bitflags",
+        "target.rust.debug",
         "target.rust.fdio",
         "target.rust.fidl",
         "target.rust.fuchsia_async",
@@ -55,7 +55,12 @@
         "target.rust.fuchsia_component_servicefs",
         "target.rust.fuchsia_runtime",
         "target.rust.fuchsia_syslog",
+        "target.rust.fxfs",
+        "target.rust.interval_tree",
+        "target.rust.remote_block_device",
         "target.rust.tokio_runtime_spike",
+        "target.rust.vfs_lib",
+        "target.rust.vfs_runtime_surface",
         "target.rust.zenoh_buffers",
         "target.rust.zenoh_crypto",
         "target.rust.zenoh_keyexpr",
@@ -66,6 +71,7 @@
         "target.rust.zenoh_transport_lib",
         "target.rust.zenoh_transport_vsock",
         "target.rust.zenoh_util",
+        "target.serial.true",
         "target.zircon.pager",
         "target.zircon.runtests.core_smoke",
         "target.zircon.stream",
@@ -260,6 +266,97 @@
       "timeout_seconds": 60,
       "command": [
         "/system/test/rust/fuchsia_component_servicefs_runtime_surface_tests"
+      ]
+    },
+    {
+      "id": "target.rust.debug",
+      "name": "debug crate unit tests",
+      "description": "Runs the debug crate unit tests on target: an all-thread backtrace request suspends, unwinds and resumes every other thread of the process.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "fxfs"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/debug_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.interval_tree",
+      "name": "interval_tree crate unit tests",
+      "description": "Runs the interval_tree crate unit tests on target: the range map fxfs's writeback cache tracks dirty byte ranges with.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "fxfs"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/interval_tree_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.remote_block_device",
+      "name": "remote_block_device unit tests",
+      "description": "Runs the remote_block_device crate unit tests on target, driving the block FIFO protocol against a fake server. This is the coverage that pins the fifo syscall ABI the modern shim declares.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "fxfs"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/remote_block_device_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.vfs_lib",
+      "name": "vfs crate unit tests",
+      "description": "Runs the vfs crate unit tests on target. Run single-threaded so the single-threaded fuchsia_async TestExecutor drives server tasks deterministically.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "fxfs"
+      ],
+      "timeout_seconds": 300,
+      "command": [
+        "/system/test/rust/vfs_lib_test",
+        "--test-threads=1"
+      ]
+    },
+    {
+      "id": "target.rust.vfs_runtime_surface",
+      "name": "VFS runtime surface",
+      "description": "Drives the vfs request-dispatch surface on target: path validation, directory entry lookup, mutable directory edits and a pager-free async VMO file.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "fxfs"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/vfs_runtime_surface_tests"
+      ]
+    },
+    {
+      "id": "target.rust.fxfs",
+      "name": "fxfs crate unit tests",
+      "description": "Runs the fxfs crate unit tests on target: the LSM tree, the object store with its allocator, journal and graveyard, fsck, and the vfs-facing server backed by pager VMOs. The suite takes about four and a half minutes under emulation, hence the long timeout.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "fxfs"
+      ],
+      "timeout_seconds": 900,
+      "command": [
+        "/system/test/rust/fxfs_lib_test"
       ]
     },
     {
