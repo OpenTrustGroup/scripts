@@ -61,6 +61,7 @@
         "target.rust.tokio_runtime_spike",
         "target.rust.vfs_lib",
         "target.rust.vfs_runtime_surface",
+        "target.rust.virtio_vsock",
         "target.rust.zenoh_buffers",
         "target.rust.zenoh_crypto",
         "target.rust.zenoh_keyexpr",
@@ -72,6 +73,7 @@
         "target.rust.zenoh_transport_vsock",
         "target.rust.zenoh_util",
         "target.serial.true",
+        "target.vmm.virtio_integration",
         "target.zircon.pager",
         "target.zircon.runtests.core_smoke",
         "target.zircon.stream",
@@ -524,6 +526,36 @@
       "timeout_seconds": 240,
       "command": [
         "/system/test/rust/zenoh_util_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.virtio_vsock",
+      "name": "virtio_vsock device unit tests",
+      "description": "Runs the out-of-process virtio_vsock device's own unit tests on target: the connection state machines, the port allocator and the wire format, none of which need a guest or the vmm.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "virtio"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/virtio_vsock_bin_test"
+      ]
+    },
+    {
+      "id": "target.vmm.virtio_integration",
+      "name": "Out-of-process virtio device integration tests",
+      "description": "Drives the rng and vsock device components from the vmm-side proxies over the v2 FIDL client: entropy through a hand-programmed virtqueue, the vsock start handshake, and a host listener over the forwarded HostVsockEndpoint. It launches the device components, so it runs from the shell, whose namespace carries the launcher.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "virtio"
+      ],
+      "timeout_seconds": 180,
+      "command": [
+        "/system/test/vmm_integration_tests"
       ]
     },
     {
