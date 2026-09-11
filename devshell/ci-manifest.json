@@ -45,6 +45,7 @@
       "members": [
         "ci.selftest.discovery",
         "ci.selftest.python",
+        "target.guest.openddk_manager",
         "target.machina.virtio_vsock",
         "target.rust.async_utils",
         "target.rust.bitflags",
@@ -573,6 +574,21 @@
       "command": [
         "/system/test/machina_unittests",
         "--gtest_filter=VirtioVsockTest.*"
+      ]
+    },
+    {
+      "id": "target.guest.openddk_manager",
+      "name": "Guest test harness manager client",
+      "description": "Drives the guest test harness's open-ddk GuestManager client against the guest_manager the system runs: the service open, the old-wire request and reply encoding, the GuestError a call reports, and the Show guest-table decoder. It launches and stops no guest, so it leaves the running system as it was, which is what lets it gate the harness on an image that cannot boot a guest.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/openddk_manager_test"
       ]
     },
     {
