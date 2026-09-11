@@ -45,6 +45,7 @@
       "members": [
         "ci.selftest.discovery",
         "ci.selftest.python",
+        "target.machina.virtio_vsock",
         "target.rust.async_utils",
         "target.rust.bitflags",
         "target.rust.debug",
@@ -556,6 +557,22 @@
       "timeout_seconds": 180,
       "command": [
         "/system/test/vmm_integration_tests"
+      ]
+    },
+    {
+      "id": "target.machina.virtio_vsock",
+      "name": "Legacy in-process vsock device unit tests",
+      "description": "Runs the machina VirtioVsock unit tests on target: the connection state machine, credit accounting and the host connector, driven through a fake virtqueue, so no guest and no vmm are needed. The rest of machina_unittests is not selected because VirtioBlockTest hangs in this checkout.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "virtio"
+      ],
+      "timeout_seconds": 180,
+      "command": [
+        "/system/test/machina_unittests",
+        "--gtest_filter=VirtioVsockTest.*"
       ]
     },
     {
