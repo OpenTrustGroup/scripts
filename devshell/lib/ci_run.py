@@ -227,6 +227,12 @@ def merge_test_defaults(manifest, test):
     merged.setdefault("required_arch", None)
     merged.setdefault("timeout_seconds", 30)
     merged.setdefault("environment", None)
+    merged.setdefault("expect_exit_code", None)
+    merged.setdefault("skip_exit_code", None)
+    for key in ("expect_exit_code", "skip_exit_code"):
+        value = merged[key]
+        if value is not None and not isinstance(value, int):
+            raise CiRunError("{} for {} must be an integer".format(key, merged["id"]))
     # Retries are forbidden: a flaky test must be fixed, not masked by re-running
     # it. Reject any manifest that still tries to configure retries.
     for forbidden in ("retry_count", "retry_on_timeout"):
@@ -703,19 +709,34 @@ def parse_success_string(output, success_string):
     return STATUS_FAILED, "success string not found", None
 
 
-def parse_result(parser, exit_code, timed_out, output="", success_string=None):
+def parse_result(parser, exit_code, timed_out, output="", success_string=None,
+                 expect_exit_code=None, skip_exit_code=None):
     if timed_out:
         return STATUS_TIMEOUT, "test timed out", None
+    # Ahead of the parser, because a skip status says the test decided not to
+    # run at all -- there is no output for a parser to read.
+    if skip_exit_code is not None and exit_code == skip_exit_code:
+        return (STATUS_SKIPPED,
+                "test skipped itself with status {}".format(exit_code), None)
     if parser == "zircon_kernel_ut":
         return parse_zircon_kernel_ut(output, exit_code)
     if parser == "success_string":
         return parse_success_string(output, success_string)
     if parser != "exitcode":
         return STATUS_FAILED, "unsupported parser {}".format(parser), None
-    status = status_from_exit_code(exit_code)
-    if status == STATUS_FAILED:
-        return status, "command exited with status {}".format(exit_code), None
-    return status, None, None
+    # A test whose success is a non-zero exit -- a positive control that is
+    # meant to be killed by the thing it is testing -- names the status it
+    # expects. Left unset, success is 0 as it has always been.
+    if expect_exit_code is None:
+        status = status_from_exit_code(exit_code)
+        if status == STATUS_FAILED:
+            return status, "command exited with status {}".format(exit_code), None
+        return status, None, None
+    if exit_code == expect_exit_code:
+        return STATUS_PASSED, None, None
+    return (STATUS_FAILED,
+            "command exited with status {}, expected {}".format(
+                exit_code, expect_exit_code), None)
 
 
 def local_command_args(command):
@@ -797,7 +818,8 @@ def run_local_test(test, cwd, logs_dir):
     duration_seconds = time.time() - start
     status, failure_reason, cases = parse_result(
         test["parser"], exit_code, timed_out, stdout + "\n" + stderr,
-        test.get("success_string"))
+        test.get("success_string"), test.get("expect_exit_code"),
+        test.get("skip_exit_code"))
     write_logs(stdout_path, stderr_path, stdout, stderr)
     extra = {"cases": cases} if cases else None
     return make_result(test, status, duration_seconds, exit_code, failure_reason,
@@ -895,7 +917,8 @@ class QemuSshBackend:
                                stdout_path, stderr_path, self.logs_dir, self.extra_logs())
         status, failure_reason, cases = parse_result(
             test["parser"], exit_code, timed_out, stdout + "\n" + stderr,
-            test.get("success_string"))
+            test.get("success_string"), test.get("expect_exit_code"),
+            test.get("skip_exit_code"))
         write_logs(stdout_path, stderr_path, stdout, stderr)
         extra = self.extra_logs()
         if cases:
@@ -1139,7 +1162,8 @@ class SerialQemuBackend:
                                stdout_path, stderr_path, self.logs_dir, self.extra_logs())
 
         status, failure_reason, cases = parse_result(
-            test["parser"], exit_code, False, output, test.get("success_string"))
+            test["parser"], exit_code, False, output, test.get("success_string"),
+            test.get("expect_exit_code"), test.get("skip_exit_code"))
         write_logs(stdout_path, stderr_path, output, stderr)
         extra = self.extra_logs()
         if cases:
@@ -1477,7 +1501,9 @@ class UserbootQemuBackend:
                     pass
 
         status, failure_reason, cases = parse_result(
-            test["parser"], exit_code, timed_out, output, test.get("success_string"))
+            test["parser"], exit_code, timed_out, output,
+            test.get("success_string"), test.get("expect_exit_code"),
+            test.get("skip_exit_code"))
         write_logs(stdout_path, stderr_path, output, stderr)
         extra = self.extra_logs()
         if cases:

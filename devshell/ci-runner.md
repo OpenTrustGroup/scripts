@@ -24,6 +24,11 @@ suite inventory is:
   which validates target-test discovery and `--check-discovered-tests`
   preflight.
 * `venus_all`: aggregate suite with `host` and `serial` shards.
+* `asan_probe`: AddressSanitizer positive controls, deliberately outside
+  `venus_all`. The runner has no expect-failure mode, so the stack and heap
+  probes report `failed` when they succeed in catching their error; the suite
+  is read from the serial log rather than from the verdict column. See
+  `docs/otg/asan.md`.
 
 ## Backends
 
@@ -79,6 +84,21 @@ The supported parsers are:
 * `exitcode`: exit status 0 is success.
 * `zircon_kernel_ut`: parses `k ut` output into per-case results.
 * `success_string`: requires a configured `success_string` in combined output.
+
+Two optional fields adjust what an exit status means, for the `exitcode`
+parser only:
+
+* `expect_exit_code`: the status that counts as success, instead of 0. For a
+  positive control -- a test that succeeds by being killed by the thing it is
+  testing -- the usual contract is inverted, and this says so.
+* `skip_exit_code`: the status by which a test declines to run, reported as a
+  skip rather than a failure. It is read before the parser, because a test that
+  did not run produces no output to parse. A skip does not count toward
+  `required_failed`, so a test that is conditional on a build option can still
+  be a gated member of a suite.
+
+Both default to unset, which leaves the contract as it was: 0 is success and
+anything else is a failure.
 
 ## No retries
 

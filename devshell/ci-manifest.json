@@ -51,6 +51,12 @@
         "ci.selftest.coverage_decode",
         "ci.selftest.discovery",
         "ci.selftest.python",
+        "target.asan.c.bounds",
+        "target.asan.c.heap",
+        "target.asan.c.stack",
+        "target.asan.rs.bounds",
+        "target.asan.rs.heap",
+        "target.asan.rs.stack",
         "target.guest.openddk_manager",
         "target.guest.vsock",
         "target.guest.vsock_perf",
@@ -113,6 +119,17 @@
         "target.rust.zenoh_runtime",
         "target.rust.zenoh_transport_lib",
         "target.rust.zenoh_util"
+      ]
+    },
+    "asan_probe": {
+      "description": "AddressSanitizer positive controls, C and Rust. Also members of venus_all: each probe names the exit status that means it worked, so a working ASan reads as six passes and an inert one as six failures. A build without select_variant = [ \"asan/asan_smoke\", \"asan/asan_smoke_rs\" ] makes the probes exit 77, which is the manifest's skip status, so the gate stays quiet rather than red. The serial log is still worth reading for report quality: 'fatal exception' means the runtime died mid-report and no exit status reveals that. See docs/otg/asan.md.",
+      "members": [
+        "target.asan.c.bounds",
+        "target.asan.c.stack",
+        "target.asan.c.heap",
+        "target.asan.rs.bounds",
+        "target.asan.rs.stack",
+        "target.asan.rs.heap"
       ]
     }
   },
@@ -757,6 +774,94 @@
         "ut",
         "all"
       ]
+    },
+    {
+      "id": "target.asan.c.bounds",
+      "name": "ASan bounds probe (C)",
+      "description": "Positive control: __sanitizer_shadow_bounds must report a non-zero shadow region. A shadow_base of 0 means no shadow was mapped and no other ASan result can be trusted, so this probe is read first. Exits 0 when the shadow is mapped, 3 when it is not, 77 when the binary was never instrumented.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "asan"
+      ],
+      "timeout_seconds": 60,
+      "skip_exit_code": 77,
+      "command": "/system/bin/asan_smoke bounds"
+    },
+    {
+      "id": "target.asan.c.stack",
+      "name": "ASan stack probe (C)",
+      "description": "Positive control: a deliberate 16-byte stack buffer overflow must be caught. Passing means dying: 1 is the status compiler-rt exits with after reporting, and the probe returns 3 of its own accord if it survives the write, which means ASan is inert.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "asan"
+      ],
+      "timeout_seconds": 60,
+      "expect_exit_code": 1,
+      "skip_exit_code": 77,
+      "command": "/system/bin/asan_smoke stack"
+    },
+    {
+      "id": "target.asan.c.heap",
+      "name": "ASan heap probe (C)",
+      "description": "Positive control: a deliberate heap use-after-free must be caught. Passing means dying: 1 is the status compiler-rt exits with after reporting, and the probe returns 3 of its own accord if the read goes through, which means ASan is inert.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "asan"
+      ],
+      "timeout_seconds": 60,
+      "expect_exit_code": 1,
+      "skip_exit_code": 77,
+      "command": "/system/bin/asan_smoke heap"
+    },
+    {
+      "id": "target.asan.rs.bounds",
+      "name": "ASan bounds probe (Rust)",
+      "description": "Positive control: __sanitizer_shadow_bounds must report a non-zero shadow region. A shadow_base of 0 means no shadow was mapped and no other ASan result can be trusted, so this probe is read first. Exits 0 when the shadow is mapped, 3 when it is not, 77 when the binary was never instrumented.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "asan"
+      ],
+      "timeout_seconds": 60,
+      "skip_exit_code": 77,
+      "command": "/system/bin/asan_smoke_rs bounds"
+    },
+    {
+      "id": "target.asan.rs.stack",
+      "name": "ASan stack probe (Rust)",
+      "description": "Positive control: a deliberate 16-byte stack buffer overflow must be caught. Passing means dying: 1 is the status compiler-rt exits with after reporting, and the probe returns 3 of its own accord if it survives the write, which means ASan is inert.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "asan"
+      ],
+      "timeout_seconds": 60,
+      "expect_exit_code": 1,
+      "skip_exit_code": 77,
+      "command": "/system/bin/asan_smoke_rs stack"
+    },
+    {
+      "id": "target.asan.rs.heap",
+      "name": "ASan heap probe (Rust)",
+      "description": "Positive control: a deliberate heap use-after-free must be caught. Passing means dying: 1 is the status compiler-rt exits with after reporting, and the probe returns 3 of its own accord if the read goes through, which means ASan is inert.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "asan"
+      ],
+      "timeout_seconds": 60,
+      "expect_exit_code": 1,
+      "skip_exit_code": 77,
+      "command": "/system/bin/asan_smoke_rs heap"
     }
   ]
 }
