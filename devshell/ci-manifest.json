@@ -50,6 +50,7 @@
         "target.guest.openddk_manager",
         "target.guest.vsock",
         "target.guest.vsock_perf",
+        "target.guest.zenoh_vsock_e2e",
         "target.machina.virtio_vsock",
         "target.rust.async_utils",
         "target.rust.bitflags",
@@ -623,6 +624,21 @@
       "timeout_seconds": 600,
       "command": [
         "/system/test/rust/vsock_perf"
+      ]
+    },
+    {
+      "id": "target.guest.zenoh_vsock_e2e",
+      "name": "Zenoh over guest vsock end to end",
+      "description": "Runs zenoh_vsock_peer in the tbox Linux guest and a zenoh subscriber on the Fuchsia side, and checks a sample published in the guest arrives over vsock. It launches the guest unless a test before it already did, and leaves it running for the tests that follow.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 600,
+      "command": [
+        "/system/test/rust/zenoh_vsock_e2e_test"
       ]
     },
     {
