@@ -48,6 +48,8 @@
         "ci.selftest.discovery",
         "ci.selftest.python",
         "target.guest.openddk_manager",
+        "target.guest.vsock",
+        "target.guest.vsock_perf",
         "target.machina.virtio_vsock",
         "target.rust.async_utils",
         "target.rust.bitflags",
@@ -591,6 +593,36 @@
       "timeout_seconds": 120,
       "command": [
         "/system/test/rust/openddk_manager_test"
+      ]
+    },
+    {
+      "id": "target.guest.vsock",
+      "name": "Guest vsock end to end",
+      "description": "Runs virtio_vsock_test_util over the console of the tbox Linux guest, against the out-of-process virtio-vsock device: the host accepts the connection the guest opens and opens three more back to it. The CI image starts no guest, so it launches the guest unless a test before it already did, and leaves it running for the tests that follow.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "virtio"
+      ],
+      "timeout_seconds": 600,
+      "command": [
+        "/system/test/rust/vsock_test"
+      ]
+    },
+    {
+      "id": "target.guest.vsock_perf",
+      "name": "Guest vsock throughput and latency",
+      "description": "Measures vsock round-trip latency and throughput against virtio_vsock_test_util in the tbox Linux guest, which it launches unless a test before it already did. It reports numbers rather than asserting on them, so it gates the path staying usable, not a performance target.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "virtio"
+      ],
+      "timeout_seconds": 600,
+      "command": [
+        "/system/test/rust/vsock_perf"
       ]
     },
     {
