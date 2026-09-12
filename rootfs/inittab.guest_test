@@ -1,0 +1,27 @@
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+#
+# /etc/inittab for a Linux guest under test.
+#
+# This is /etc/inittab.tbox (gen_rootfs/etc/inittab-tbox) with one line changed:
+# the console runs /bin/guest_test_console instead of an interactive login
+# shell. The sysinit lines are kept verbatim, because they are what lets the
+# guest reach a shell without a TEE. Selected with INITTAB=/etc/inittab.guest_test
+# on the guest kernel command line.
+#
+# The console line is "respawn" rather than "askfirst": nothing types the Enter
+# that askfirst waits for, and the vmm's virtio-console drops bytes on
+# whole-line input.
+::sysinit:rm -f /etc/init.d/ta-license
+::sysinit:rm -f /etc/init.d/rpcd
+::sysinit:rm -f /etc/init.d/tui_service
+::sysinit:rm -f /etc/init.d/udhcpc
+::sysinit:rm -f /etc/init.d/attestd
+::sysinit:cp /etc/network/interfaces.tbox /etc/network/interfaces
+::sysinit:cp /etc/hostname.tbox /etc/hostname
+::sysinit:/etc/init.d/rc.init
+hvc0::respawn:/bin/guest_test_console
+::ctrlaltdel:/sbin/poweroff
+::shutdown:/etc/init.d/rc.shutdown
+::restart:/sbin/init

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+#
+# Console program for a Linux guest under test, started from
+# /etc/inittab.guest_test. It announces that a shell is about to exist and then
+# becomes that shell.
+#
+# The marker below is for whoever reads the boot log. A test cannot wait for it,
+# because it attaches to a guest that has usually been running since the suite
+# started and scrolled the marker past long ago; it asks the shell to identify
+# itself instead. Printing it here rather than from a sysinit line still means
+# that seeing it in the log means a shell exists.
+#
+# /etc/profile is deliberately not sourced. It sets a "root@tbox:/ " prompt,
+# and the host tests match the trailing "# " of busybox ash's default prompt to
+# tell when a command has finished.
+
+echo "=== LINUX_GUEST SHELL READY ==="
+exec /bin/sh
