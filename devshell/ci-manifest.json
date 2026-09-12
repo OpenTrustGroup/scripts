@@ -14,11 +14,13 @@
     },
     "venus-serial": {
       "type": "venus_serial",
-      "description": "Boots venus through fx run-venus -H -z -9 and runs commands on the HEE serial console.",
+      "description": "Boots venus through fx run-venus -H -z -9 -s 8 and runs commands on the HEE serial console.",
       "run_args": [
         "-H",
         "-z",
-        "-9"
+        "-9",
+        "-s",
+        "8"
       ],
       "ports": {
         "hee": 54320,
