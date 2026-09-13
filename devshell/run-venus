@@ -77,6 +77,7 @@ declare QEMU_GUEST_RAM="2048" # Linux Kernel
 declare QEMU_REE1_RAM="64" # Linux Kernel
 declare QEMU_REE2_RAM="64" # Linux Rootfs
 declare QEMU_ION_RAM="129" # Reserved memory for ION heap
+declare QEMU_TBOX2_RAM="0" # Reserved memory for a second Linux guest slot
 declare QEMU_TEE_RAM="448"
 declare QEMU_CPU_NUM="4"
 declare QEMU_GIC_VERSION="3"
@@ -173,11 +174,13 @@ usage() {
   printf '  -y            run QEMU with okl-hyp simulation enabled.\n'
   printf '  -z            run QEMU with active hyp simulation enabled.\n'
   printf '  -h            show help\n'
+  printf '  -2            configure the second Linux guest slot in MBs, which is\n'
+  printf '                absent when it is zero. (default: '${QEMU_TBOX2_RAM}' MiB)\n'
   printf '  -9            QEMU emulate ARMv9 cpu cortex-a710 (default: '${CPU_MODEL}')\n'
   printf '  -u            booting Android system (if A-HYP mode, SOS will be Android)\n'
 }
 
-while getopts "ac:C:deg:Hi:j:l:m:no:p:q:rs:tT9xyzu" opt; do
+while getopts "ac:C:deg:Hi:j:l:m:no:p:q:rs:tT2:9xyzu" opt; do
   case "${opt}" in
     a)
       CMDLINE+="aslr.disable=true "
@@ -227,6 +230,9 @@ while getopts "ac:C:deg:Hi:j:l:m:no:p:q:rs:tT9xyzu" opt; do
       ;;
     q)
       QEMU_TEE_RAM="${OPTARG}"
+      ;;
+    2)
+      QEMU_TBOX2_RAM="${OPTARG}"
       ;;
     r)
       export USE_RELEASE="true"
@@ -416,6 +422,7 @@ launch_qemu() {
       -machine ree2_ram_size=${QEMU_REE2_RAM} \
       -machine tee_ram_size=${QEMU_TEE_RAM} \
       -machine ion_ram_size=${QEMU_ION_RAM} \
+      -machine tbox2_ram_size=${QEMU_TBOX2_RAM} \
       -machine active_hyp=${QEMU_ACTIVE_HYP} \
       -machine boot_android=${BOOT_ANDROID} \
       -machine trusty_sched_policy=${QEMU_TRUSTY_SCHED_POLICY} \
