@@ -53,6 +53,7 @@
         "target.guest.vsock",
         "target.guest.vsock_perf",
         "target.guest.zenoh_vsock_e2e",
+        "target.guest.zenoh_vsock_stress",
         "target.machina.virtio_vsock",
         "target.rust.async_utils",
         "target.rust.bitflags",
@@ -640,7 +641,7 @@
     {
       "id": "target.guest.zenoh_vsock_e2e",
       "name": "Zenoh over guest vsock end to end",
-      "description": "Runs zenoh_vsock_peer in the tbox Linux guest and a zenoh subscriber on the Fuchsia side, and checks a sample published in the guest arrives over vsock. It launches the guest itself and destroys it again, so it starts from a guest that has just booted.",
+      "description": "Runs zenoh_vsock_peer in the tbox Linux guest against a zenoh session on the Fuchsia side and checks every kind of transaction the two can exchange over vsock: put and delete, queryable replies of each kind, wildcards, a fragmented payload, every priority, liveliness, and a session reopened in place, in both directions. It launches the guest itself and destroys it again, so it starts from a guest that has just booted.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
@@ -650,6 +651,21 @@
       "timeout_seconds": 600,
       "command": [
         "/system/test/rust/zenoh_vsock_e2e_test"
+      ]
+    },
+    {
+      "id": "target.guest.zenoh_vsock_stress",
+      "name": "Zenoh over guest vsock under repeated use",
+      "description": "Repeats the transaction matrix over five launch-and-destroy cycles, each guest also carrying two bursts of two thousand sequence-numbered samples published by a peer process of its own. It looks for what one pass cannot see: a vmm or a vsock endpoint that survives its guest, a link that will not carry a second session, and samples dropped or reordered under sustained traffic.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 1800,
+      "command": [
+        "/system/test/rust/zenoh_vsock_stress_test"
       ]
     },
     {
