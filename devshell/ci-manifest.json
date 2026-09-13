@@ -54,6 +54,7 @@
         "target.guest.openddk_manager",
         "target.guest.vsock",
         "target.guest.vsock_perf",
+        "target.guest.zenoh_vsock_2vm_e2e",
         "target.guest.zenoh_vsock_e2e",
         "target.guest.zenoh_vsock_stress",
         "target.machina.virtio_vsock",
@@ -658,7 +659,7 @@
     {
       "id": "target.guest.zenoh_vsock_stress",
       "name": "Zenoh over guest vsock under repeated use",
-      "description": "Repeats the transaction matrix over five launch-and-destroy cycles, each guest also carrying two bursts of two thousand sequence-numbered samples published by a peer process of its own. It looks for what one pass cannot see: a vmm or a vsock endpoint that survives its guest, a link that will not carry a second session, and samples dropped or reordered under sustained traffic.",
+      "description": "Repeats the transaction matrix over five launch-and-destroy cycles, each guest also carrying two bursts of two thousand sequence-numbered samples published by a peer process of its own. It then repeats the two-guest run three times over. It looks for what one pass cannot see: a vmm, a guest slot or a vsock endpoint that survives its guest, a link that will not carry a second session, a router that keeps a routing table it was done with, and samples dropped or reordered under sustained traffic.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
@@ -668,6 +669,21 @@
       "timeout_seconds": 1800,
       "command": [
         "/system/test/rust/zenoh_vsock_stress_test"
+      ]
+    },
+    {
+      "id": "target.guest.zenoh_vsock_2vm_e2e",
+      "name": "Zenoh between two guests through a Fuchsia router",
+      "description": "Boots the tbox and tbox2 Linux guests at once, each with a vsock device and a zenoh client session of its own, and routes between them with a zenoh router on Fuchsia that consumes none of the traffic. It proves the path the single-guest test cannot: a smoke sample and then the whole transaction matrix, run guest to guest once in each direction, crossing two transports and the router's routing tables.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 900,
+      "command": [
+        "/system/test/rust/zenoh_vsock_2vm_e2e_test"
       ]
     },
     {
