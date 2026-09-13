@@ -1,0 +1,41 @@
+#!/bin/bash
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+### collect rust coverage from target tests
+
+## usage: fx coverage [--list] [--html DIR] [--output-dir DIR]
+##                    [--test-args ARGS] [--timeout SECONDS] TEST...
+##
+## Boots venus, runs the named rust test binaries from /system/test/rust,
+## collects the coverage profiles they leave over the HEE serial console, and
+## prints an llvm-cov report per test.
+##
+## The build directory must be built with rust_coverage=true; it carries the
+## instrumented tests and the profile_dump tool that sends a profile back.
+## Keep it separate from the build directory that gates CI:
+##
+##   fx set-venus venus-ci --tee nebula out/venus-ci-cov \
+##     --args 'rust_coverage=true'
+##   fx --config .config-cov build
+##   fx --config .config-cov coverage interval_tree_lib_test
+##
+## Common commands:
+##
+##   fx coverage --list
+##   fx coverage interval_tree_lib_test
+##   fx coverage --html out/venus-ci-cov/coverage/html fxfs_lib_test
+##
+## See //build/config/rust/rust_coverage.md for how the harvest works.
+
+set -e
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${script_dir}/lib/vars.sh"
+fx-config-read
+
+exec python3 "${script_dir}/lib/coverage.py" \
+  --fuchsia-dir "${FUCHSIA_DIR}" \
+  --build-dir "${FUCHSIA_BUILD_DIR}" \
+  "$@"

@@ -941,6 +941,7 @@ class SerialQemuBackend:
         self.serial_data = bytearray()
         self.serial_log_path = os.path.join(logs_dir, "{}.serial.log".format(sanitize_id(name)))
         self.boot_failure = None
+        self.command_offset = 0
 
     def fx(self):
         return os.path.join(self.fuchsia_dir, "scripts", "fx")
@@ -1067,52 +1068,62 @@ class SerialQemuBackend:
             self.read_available(min(0.2, max(0.0, deadline - time.time())))
         return self.process.poll() is not None
 
+    def run_command(self, command, timeout_seconds):
+        """Runs one command on the serial shell, booting the target if needed.
+
+        Returns the command's exit status and the console text it produced,
+        from the echoed command line through the completion marker. When this
+        raises, the console text since the command started begins at
+        self.command_offset, so a caller can still report what the target said.
+        """
+        self.start()
+        # Re-sync to a clean, idle shell prompt before issuing the command.
+        # The serial console is shared across tests, and sending into a busy
+        # console drops the leading bytes of the command line (seen as a
+        # corrupted completion marker), so drain to a fresh prompt first.
+        sync_offset = len(self.serial_data)
+        self.send("\r")
+        self.wait_for_prompt(sync_offset,
+                             int(self.config.get("prompt_timeout_seconds", 30)))
+        offset = len(self.serial_data)
+        self.command_offset = offset
+        # Eight hex digits are unique enough within a run, and keep the
+        # command line short: the console's line editor scrolls a line
+        # wider than the terminal by redrawing it on every keystroke, so
+        # each extra character costs another full redraw on the wire.
+        marker = "__CI_DONE_{}__".format(uuid.uuid4().hex[:8])
+        marker_re = re.compile(re.escape(marker).encode("utf-8") + rb"(\d+)")
+        match_holder = [None]
+
+        def saw_marker():
+            match = marker_re.search(bytes(self.serial_data[offset:]))
+            if match:
+                match_holder[0] = match
+                return True
+            return False
+
+        # Save the command's exit status in a shell variable, so that the
+        # echo cannot clobber it however the line is split.
+        rc_var = "__ci_rc"
+        self.send("{}; {}=$?; echo {}${{{}}}\r".format(
+            self.serial_command_text(command), rc_var, marker, rc_var))
+        self.wait_for_marker(saw_marker, timeout_seconds)
+        return (int(match_holder[0].group(1)),
+                clean_text(bytes(self.serial_data[offset:])))
+
     def run_test(self, test):
         stdout_path, stderr_path = test_paths(test, self.logs_dir)
         start = time.time()
         exit_code = None
-        command_offset = 0
+        self.command_offset = 0
         output = ""
         stderr = ""
         try:
-            self.start()
-            # Re-sync to a clean, idle shell prompt before issuing the command.
-            # The serial console is shared across tests, and sending into a busy
-            # console drops the leading bytes of the command line (seen as a
-            # corrupted completion marker), so drain to a fresh prompt first.
-            sync_offset = len(self.serial_data)
-            self.send("\r")
-            self.wait_for_prompt(sync_offset,
-                                 int(self.config.get("prompt_timeout_seconds", 30)))
-            offset = len(self.serial_data)
-            command_offset = offset
-            # Eight hex digits are unique enough within a run, and keep the
-            # command line short: the console's line editor scrolls a line
-            # wider than the terminal by redrawing it on every keystroke, so
-            # each extra character costs another full redraw on the wire.
-            marker = "__CI_DONE_{}__".format(uuid.uuid4().hex[:8])
-            marker_re = re.compile(re.escape(marker).encode("utf-8") + rb"(\d+)")
-            match_holder = [None]
-
-            def saw_marker():
-                match = marker_re.search(bytes(self.serial_data[offset:]))
-                if match:
-                    match_holder[0] = match
-                    return True
-                return False
-
-            command = self.serial_command_text(test["command"])
-            # Save the command's exit status in a shell variable, so that the
-            # echo cannot clobber it however the line is split.
-            rc_var = "__ci_rc"
-            self.send("{}; {}=$?; echo {}${{{}}}\r".format(
-                command, rc_var, marker, rc_var))
-            self.wait_for_marker(saw_marker, int(test.get("timeout_seconds", 30)))
-            output = clean_text(bytes(self.serial_data[offset:]))
-            exit_code = int(match_holder[0].group(1))
+            exit_code, output = self.run_command(
+                test["command"], int(test.get("timeout_seconds", 30)))
         except BackendFailure as error:
-            output = clean_text(bytes(self.serial_data[command_offset:])) if command_offset else \
-                clean_text(bytes(self.serial_data))
+            output = clean_text(bytes(self.serial_data[self.command_offset:])) \
+                if self.command_offset else clean_text(bytes(self.serial_data))
             stderr = error.reason + "\n"
             exit_code = 124 if error.status == STATUS_TIMEOUT else exit_code
             write_logs(stdout_path, stderr_path, output, stderr)
