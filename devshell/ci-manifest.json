@@ -42,6 +42,7 @@
       "members": [
         "ci.selftest.python",
         "ci.selftest.discovery",
+        "ci.selftest.coverage_decode",
         "host.abi.zx_ir_selftest",
         "host.abi.zx_layout_selftest"
       ]
@@ -49,6 +50,7 @@
     "venus_all": {
       "description": "Aggregates every nebula CI test for shard-based execution.",
       "members": [
+        "ci.selftest.coverage_decode",
         "ci.selftest.python",
         "ci.selftest.discovery",
         "host.abi.zx_ir",
@@ -135,6 +137,15 @@
       "command": [
         "python3",
         "scripts/devshell/tests/ci_run_discovery_test.py"
+      ]
+    },
+    {
+      "id": "ci.selftest.coverage_decode",
+      "name": "fx coverage profile decoder self-test",
+      "description": "Validates that the console profile decoder rejects a truncated or corrupt profile instead of reporting it as missing coverage.",
+      "command": [
+        "python3",
+        "scripts/devshell/tests/coverage_decode_test.py"
       ]
     },
     {
