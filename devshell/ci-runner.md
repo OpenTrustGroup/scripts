@@ -28,7 +28,7 @@ suite inventory is:
   `venus_all`. The runner has no expect-failure mode, so the stack and heap
   probes report `failed` when they succeed in catching their error; the suite
   is read from the serial log rather than from the verdict column. See
-  `docs/otg/asan.md`.
+  `docs/otgos/asan.md`.
 
 ## Backends
 
