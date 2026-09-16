@@ -122,7 +122,7 @@
       ]
     },
     "asan_probe": {
-      "description": "AddressSanitizer positive controls, C and Rust. Also members of venus_all: each probe names the exit status that means it worked, so a working ASan reads as six passes and an inert one as six failures. A build without select_variant = [ \"asan/asan_smoke\", \"asan/asan_smoke_rs\" ] makes the probes exit 77, which is the manifest's skip status, so the gate stays quiet rather than red. The serial log is still worth reading for report quality: 'fatal exception' means the runtime died mid-report and no exit status reveals that. See docs/otg/asan.md.",
+      "description": "AddressSanitizer positive controls, C and Rust. Also members of venus_all: each probe names the exit status that means it worked, so a working ASan reads as six passes and an inert one as six failures. A build without select_variant = [ \"asan/asan_smoke\", \"asan/asan_smoke_rs\" ] makes the probes exit 77, which is the manifest's skip status, so the gate stays quiet rather than red. The serial log is still worth reading for report quality: 'fatal exception' means the runtime died mid-report and no exit status reveals that. See docs/otgos/asan.md.",
       "members": [
         "target.asan.c.bounds",
         "target.asan.c.stack",

@@ -277,7 +277,7 @@ done
 # -c and -H drop the gdbstub above, because an unattended run must not freeze
 # at startup.  A watchpoint hunt needs both at once -- headless, and stopped
 # for the debugger to attach -- so an explicit setting wins over that default.
-# See docs/otg/hunting-corruption.md.
+# See docs/otgos/hunting-corruption.md.
 if [[ -n "${VENUS_QEMU_DEBUG_FLAGS-}" ]]; then
   QEMU_DEBUG_FLAGS="${VENUS_QEMU_DEBUG_FLAGS}"
 fi
