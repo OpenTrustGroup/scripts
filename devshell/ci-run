@@ -1,0 +1,29 @@
+#!/bin/bash
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+### run fuchsia-2018 CI suites
+
+## usage: fx ci-run [--list] [--dry-run] [--suite SUITE] [--test TEST]
+##                  [--out-dir DIR] [--manifest FILE]
+##
+## Runs manifest-defined CI tests and writes a machine-readable report.
+##
+## Common commands:
+##
+##   fx ci-run --list
+##   fx ci-run --dry-run --suite host_smoke
+##   fx ci-run --suite host_smoke --out-dir out/ci
+##
+## This fuchsia-2018 runner supports host commands, QEMU SSH, QEMU serial, and
+## standalone userboot smoke tests.
+
+set -e
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${script_dir}/lib/vars.sh"
+
+exec python3 "${script_dir}/lib/ci_run.py" \
+  --fuchsia-dir "${FUCHSIA_DIR}" \
+  "$@"

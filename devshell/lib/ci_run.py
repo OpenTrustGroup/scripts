@@ -1,0 +1,1692 @@
+#!/usr/bin/env python3
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import argparse
+import fnmatch
+import json
+import os
+import posixpath
+import re
+import select
+import signal
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+import xml.etree.ElementTree as ET
+
+
+STATUS_FAILED = "failed"
+STATUS_PASSED = "passed"
+STATUS_SKIPPED = "skipped"
+STATUS_TIMEOUT = "timeout"
+STATUS_UNSUPPORTED = "unsupported"
+
+DISCOVERED_TEST_PREFIXES = (
+    "test/core/",
+    "test/ddk/",
+    "test/fs/",
+    "test/libc/",
+    "test/rust/",
+    "test/sys/",
+)
+
+
+class CiRunError(Exception):
+    pass
+
+
+class BackendFailure(Exception):
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+def resolve_path(fuchsia_dir, path):
+    if os.path.isabs(path):
+        return path
+    return os.path.abspath(os.path.join(fuchsia_dir, path))
+
+
+def resolve_output_path(out_dir, path):
+    if os.path.isabs(path):
+        return path
+    return os.path.abspath(os.path.join(out_dir, path))
+
+
+def load_manifest(path):
+    try:
+        with open(path, "r", encoding="utf-8") as input_file:
+            manifest = json.load(input_file)
+    except OSError as error:
+        raise CiRunError("failed to read manifest {}: {}".format(path, error))
+    except ValueError as error:
+        raise CiRunError("failed to parse manifest {}: {}".format(path, error))
+
+    if not isinstance(manifest, dict):
+        raise CiRunError("manifest root must be an object")
+    if manifest.get("schema_version") != 1:
+        raise CiRunError("unsupported manifest schema_version")
+    if not isinstance(manifest.get("tests"), list):
+        raise CiRunError("manifest tests must be a list")
+    if not isinstance(manifest.get("suites"), dict):
+        raise CiRunError("manifest suites must be an object")
+    if not isinstance(manifest.get("backends"), dict):
+        raise CiRunError("manifest backends must be an object")
+    return manifest
+
+
+def ensure_dir(path):
+    os.makedirs(path, exist_ok=True)
+
+
+def host_buildtools_platform():
+    if sys.platform == "darwin":
+        return "mac-x64"
+    if sys.platform.startswith("linux"):
+        return "linux-x64"
+    raise CiRunError("unsupported host platform {}".format(sys.platform))
+
+
+def config_target_arch(fuchsia_dir):
+    """Reads FUCHSIA_ARCH from the build .config, defaulting to x64."""
+    try:
+        with open(os.path.join(fuchsia_dir, ".config")) as config_file:
+            for line in config_file:
+                if line.startswith("FUCHSIA_ARCH"):
+                    return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        pass
+    return "x64"
+
+
+def drop_kvm_for_foreign_arch(run_args, fuchsia_dir):
+    """KVM (-k) can only accelerate a same-arch guest; a foreign target arch
+    (e.g. arm64 on an x86 host) must fall back to TCG, so drop -k there."""
+    if config_target_arch(fuchsia_dir) == "x64":
+        return run_args
+    return [arg for arg in run_args if arg != "-k"]
+
+
+def default_system_image_manifest(fuchsia_dir):
+    return os.path.join(fuchsia_dir, "out", "garnet-x64", "obj", "build", "images",
+                        "system_image.manifest")
+
+
+def default_bootfs_manifest(fuchsia_dir):
+    return os.path.join(fuchsia_dir, "out", "build-zircon", "build-x64", "bootfs.manifest")
+
+
+def sanitize_id(value):
+    sanitized = re.sub(r"[^A-Za-z0-9_.-]+", "_", value)
+    return sanitized.strip("._-") or "test"
+
+
+def command_to_display(command):
+    if isinstance(command, list):
+        return " ".join(shlex.quote(str(part)) for part in command)
+    return str(command)
+
+
+def ensure_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def string_list(value, field, owner):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if not isinstance(value, list):
+        raise CiRunError("{} for {} must be a string or list of strings".format(field, owner))
+    values = []
+    for item in value:
+        if not isinstance(item, str):
+            raise CiRunError("{} for {} must be a string or list of strings".format(
+                field, owner))
+        values.append(item)
+    return values
+
+
+def relative_to(path, root):
+    return os.path.relpath(path, root)
+
+
+OSC_RE = re.compile(r"\x1b\][^\x07]*(?:\x07|\x1b\\)")
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+LOG_PREFIX_RE = (
+    re.compile(r"^\(\d+\)\[[^\]]+\]\s+\S+>\s*"),
+    re.compile(r"^\[\d+\.\d+\]\s+\d+\.\d+>\s*"),
+)
+
+
+def clean_text(value):
+    text = ensure_text(value)
+    text = OSC_RE.sub("", text)
+    text = ANSI_RE.sub("", text)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def strip_log_prefix(line):
+    stripped = line.strip()
+    for pattern in LOG_PREFIX_RE:
+        stripped = pattern.sub("", stripped)
+    return stripped.strip()
+
+
+def merge_test_defaults(manifest, test):
+    if not isinstance(test, dict):
+        raise CiRunError("test entries must be objects")
+    merged = dict(manifest.get("defaults", {}))
+    merged.update(test)
+    if "id" not in merged:
+        raise CiRunError("test entry is missing id")
+    if "command" not in merged:
+        raise CiRunError("test {} is missing command".format(merged["id"]))
+    merged.setdefault("name", merged["id"])
+    merged.setdefault("backend", "host")
+    merged.setdefault("parser", "exitcode")
+    merged.setdefault("required", True)
+    merged.setdefault("required_arch", None)
+    merged.setdefault("timeout_seconds", 30)
+    merged.setdefault("environment", None)
+    # Retries are forbidden: a flaky test must be fixed, not masked by re-running
+    # it. Reject any manifest that still tries to configure retries.
+    for forbidden in ("retry_count", "retry_on_timeout"):
+        if forbidden in merged:
+            raise CiRunError(
+                "{} sets '{}', but retries are forbidden: a flaky test must be "
+                "fixed, not retried".format(merged["id"], forbidden))
+    shard_tags = merged.pop("shard_tags", merged.pop("shard", None))
+    merged["shard_tags"] = string_list(shard_tags, "shard_tags", merged["id"])
+    if merged["environment"] is not None and not isinstance(merged["environment"], str):
+        raise CiRunError("environment for {} must be a string".format(merged["id"]))
+    return merged
+
+
+def manifest_tests_by_id(manifest):
+    tests = {}
+    for test in manifest["tests"]:
+        merged = merge_test_defaults(manifest, test)
+        test_id = merged["id"]
+        if test_id in tests:
+            raise CiRunError("duplicate test id {}".format(test_id))
+        tests[test_id] = merged
+    return tests
+
+
+def resolve_member(member, tests_by_id):
+    if member in tests_by_id:
+        return [member]
+    matches = sorted(test_id for test_id in tests_by_id if fnmatch.fnmatch(test_id, member))
+    if matches:
+        return matches
+    raise CiRunError("suite member {} did not match any test".format(member))
+
+
+def shard_selector(name, suite_name, selector):
+    if not isinstance(selector, dict):
+        raise CiRunError("shard {} in suite {} must be an object".format(name, suite_name))
+    normalized = {
+        "name": name,
+        "members": string_list(selector.get("members"), "members", name),
+        "backend": string_list(selector.get("backend"), "backend", name),
+        "environment": string_list(selector.get("environment"), "environment", name),
+        "shard_tags": string_list(
+            selector.get("shard_tags", selector.get("shard")), "shard_tags", name),
+    }
+    return normalized
+
+
+def test_matches_shard(test, selector):
+    if selector["members"]:
+        matched = False
+        for member in selector["members"]:
+            if fnmatch.fnmatch(test["id"], member):
+                matched = True
+                break
+        if not matched:
+            return False
+    if selector["backend"] and test["backend"] not in selector["backend"]:
+        return False
+    if selector["environment"]:
+        environment = test.get("environment")
+        if environment not in selector["environment"]:
+            return False
+    if selector["shard_tags"]:
+        test_tags = set(test.get("shard_tags", []))
+        if not test_tags.intersection(selector["shard_tags"]):
+            return False
+    return True
+
+
+def resolve_selection_details(manifest, suites, test_ids, shard_name=None):
+    tests_by_id = manifest_tests_by_id(manifest)
+    selected = []
+    selected_by_id = {}
+
+    def add(test_id):
+        if test_id not in tests_by_id:
+            raise CiRunError("unknown test id {}".format(test_id))
+        if test_id not in selected_by_id:
+            selected_test = dict(tests_by_id[test_id])
+            selected_test["_suites"] = []
+            selected.append(selected_test)
+            selected_by_id[test_id] = selected_test
+        return selected_by_id[test_id]
+
+    if not suites and not test_ids:
+        default_suite = manifest.get("default_suite")
+        if default_suite:
+            suites = [default_suite]
+        else:
+            test_ids = sorted(tests_by_id)
+
+    for suite_name in suites:
+        suite = manifest["suites"].get(suite_name)
+        if suite is None:
+            raise CiRunError("unknown suite {}".format(suite_name))
+        members = suite.get("members")
+        if not isinstance(members, list):
+            raise CiRunError("suite {} must define a members list".format(suite_name))
+        for member in members:
+            for test_id in resolve_member(member, tests_by_id):
+                selected_test = add(test_id)
+                if suite_name not in selected_test["_suites"]:
+                    selected_test["_suites"].append(suite_name)
+
+    for test_id in test_ids:
+        add(test_id)
+
+    if shard_name:
+        if test_ids:
+            raise CiRunError("--shard cannot be combined with --test")
+        if len(suites) != 1:
+            raise CiRunError("--shard requires exactly one suite")
+        suite_name = suites[0]
+        suite = manifest["suites"].get(suite_name)
+        shards = suite.get("shards", {})
+        if not isinstance(shards, dict):
+            raise CiRunError("suite {} shards must be an object".format(suite_name))
+        if shard_name not in shards:
+            raise CiRunError("unknown shard {} for suite {}".format(shard_name, suite_name))
+        selector = shard_selector(shard_name, suite_name, shards[shard_name])
+        filtered = []
+        for test in selected:
+            if test_matches_shard(test, selector):
+                test["_selected_shard"] = shard_name
+                filtered.append(test)
+        selected = filtered
+
+    return selected
+
+
+def resolve_selection(manifest, suites, test_ids, shard_name=None):
+    return resolve_selection_details(manifest, suites, test_ids, shard_name)
+
+
+def category_for_manifest_entry(entry):
+    for prefix in DISCOVERED_TEST_PREFIXES:
+        if entry.startswith(prefix):
+            return prefix.split("/")[1]
+    return None
+
+
+def shard_tags_for_category(category):
+    if category == "rust":
+        return ["discovered", "target-rust", "ssh"]
+    return ["discovered", "ssh", category]
+
+
+def generated_test_id(source, entry):
+    return "discovered.{}.{}".format(source, sanitize_id(entry))
+
+
+def generated_test_entry(source, runtime_path, entry):
+    category = category_for_manifest_entry(entry)
+    if category is None:
+        return None
+    return {
+        "id": generated_test_id(source, entry),
+        "name": "Discovered {}".format(runtime_path),
+        "backend": "target-qemu",
+        "environment": "guest",
+        "shard_tags": shard_tags_for_category(category),
+        "command": [runtime_path],
+    }
+
+
+def runtime_manifest_paths(entry):
+    paths = []
+    if entry.startswith("test/"):
+        paths.append(posixpath.join("/system", entry))
+    elif entry.startswith("bin/"):
+        paths.append(posixpath.join("/system", entry))
+    return paths
+
+
+def read_runtime_manifest(path):
+    entries = {}
+    try:
+        with open(path, "r", encoding="utf-8") as input_file:
+            for raw_line in input_file:
+                line = raw_line.strip()
+                if not line or "=" not in line:
+                    continue
+                target_path, host_path = line.split("=", 1)
+                entries[target_path] = host_path
+    except OSError:
+        return None
+    return entries
+
+
+def discover_target_inventory(fuchsia_dir):
+    system_manifest_path = default_system_image_manifest(fuchsia_dir)
+    bootfs_manifest_path = default_bootfs_manifest(fuchsia_dir)
+    system_entries = read_runtime_manifest(system_manifest_path) or {}
+    bootfs_entries = read_runtime_manifest(bootfs_manifest_path) or {}
+    inventory = {
+        "schema_version": 1,
+        "source_manifests": {},
+        "system_runtime_paths": set(),
+        "boot_runtime_paths": set(),
+        "bootfs_relative_paths": set(),
+        "command_aliases": set(),
+        "discovered_tests": [],
+        "discovered_commands": [],
+    }
+    if system_entries:
+        inventory["source_manifests"]["system_image"] = relative_to(system_manifest_path, fuchsia_dir)
+    if bootfs_entries:
+        inventory["source_manifests"]["bootfs"] = relative_to(bootfs_manifest_path, fuchsia_dir)
+
+    for entry, host_path in sorted(system_entries.items()):
+        runtime_paths = runtime_manifest_paths(entry)
+        for runtime_path in runtime_paths:
+            inventory["system_runtime_paths"].add(runtime_path)
+        if entry.startswith("bin/"):
+            inventory["command_aliases"].add(posixpath.basename(entry))
+            inventory["discovered_commands"].append({
+                "path": runtime_paths[0],
+                "manifest_entry": entry,
+                "source_manifest": inventory["source_manifests"].get("system_image"),
+                "host_path": host_path,
+            })
+        generated = None
+        for runtime_path in runtime_paths:
+            generated = generated_test_entry("system", runtime_path, entry)
+            if generated is not None:
+                break
+        if generated:
+            inventory["discovered_tests"].append({
+                "path": generated["command"][0],
+                "manifest_entry": entry,
+                "category": category_for_manifest_entry(entry),
+                "source_manifest": inventory["source_manifests"].get("system_image"),
+                "host_path": host_path,
+                "generated_test": generated,
+            })
+
+    for entry, host_path in sorted(bootfs_entries.items()):
+        runtime_path = posixpath.join("/boot", entry)
+        inventory["boot_runtime_paths"].add(runtime_path)
+        inventory["bootfs_relative_paths"].add(entry)
+        if entry.startswith("bin/"):
+            inventory["command_aliases"].add(posixpath.basename(entry))
+            inventory["discovered_commands"].append({
+                "path": runtime_path,
+                "manifest_entry": entry,
+                "source_manifest": inventory["source_manifests"].get("bootfs"),
+                "host_path": host_path,
+            })
+        generated = generated_test_entry("boot", runtime_path, entry)
+        if generated:
+            inventory["discovered_tests"].append({
+                "path": runtime_path,
+                "manifest_entry": entry,
+                "category": category_for_manifest_entry(entry),
+                "source_manifest": inventory["source_manifests"].get("bootfs"),
+                "host_path": host_path,
+                "generated_test": generated,
+            })
+
+    inventory["discovered_tests"].sort(key=lambda entry: entry["path"])
+    inventory["discovered_commands"].sort(key=lambda entry: entry["path"])
+    return inventory
+
+
+def target_binary_reference(test):
+    command = test["command"]
+    backend = test["backend"]
+    if backend == "userboot-qemu" and isinstance(command, str):
+        return {
+            "kind": "bootfs-relative",
+            "path": command.lstrip("/"),
+            "display": command,
+        }
+    if not isinstance(command, list) or not command:
+        return None
+    candidate = str(command[0])
+    if candidate.startswith("/system/") or candidate.startswith("/boot/"):
+        return {
+            "kind": "runtime",
+            "path": candidate,
+            "display": candidate,
+        }
+    if candidate == "runtests":
+        return {
+            "kind": "alias",
+            "path": candidate,
+            "display": candidate,
+        }
+    return None
+
+
+def manifest_mismatches(tests, inventory):
+    mismatches = []
+    for test in tests:
+        reference = target_binary_reference(test)
+        if reference is None:
+            continue
+        present = True
+        source = None
+        if reference["kind"] == "bootfs-relative":
+            present = reference["path"] in inventory["bootfs_relative_paths"]
+            source = inventory["source_manifests"].get("bootfs")
+        elif reference["kind"] == "runtime":
+            present = (reference["path"] in inventory["system_runtime_paths"] or
+                       reference["path"] in inventory["boot_runtime_paths"])
+            if reference["path"].startswith("/system/"):
+                source = inventory["source_manifests"].get("system_image")
+            else:
+                source = inventory["source_manifests"].get("bootfs")
+        elif reference["kind"] == "alias":
+            present = reference["path"] in inventory["command_aliases"]
+            source = inventory["source_manifests"].get("bootfs") or \
+                inventory["source_manifests"].get("system_image")
+        if not present:
+            mismatches.append({
+                "test_id": test["id"],
+                "backend": test["backend"],
+                "expected_binary": reference["display"],
+                "source_manifest": source,
+            })
+    return mismatches
+
+
+def checkable_direct_target_test(test):
+    reference = target_binary_reference(test)
+    if reference is None:
+        return False
+    return reference["kind"] in ("runtime", "alias")
+
+
+def write_discovered_tests(path, inventory, mismatches):
+    ensure_dir(os.path.dirname(path))
+    output = {
+        "schema_version": 1,
+        "source_manifests": inventory["source_manifests"],
+        "discovered_tests": inventory["discovered_tests"],
+        "discovered_commands": inventory["discovered_commands"],
+        "manifest_mismatches": mismatches,
+    }
+    with open(path, "w", encoding="utf-8") as output_file:
+        json.dump(output, output_file, indent=2, sort_keys=True)
+        output_file.write("\n")
+
+
+def print_discovery(inventory, mismatches):
+    print("")
+    print("Discovered target tests:")
+    for entry in inventory["discovered_tests"]:
+        generated = entry["generated_test"]
+        print("  {:<40} {:<10} {}".format(
+            generated["id"], generated["backend"], generated["command"][0]))
+    if inventory["discovered_commands"]:
+        print("")
+        print("Discovered target commands:")
+        for entry in inventory["discovered_commands"]:
+            print("  {:<24} {}".format(entry["manifest_entry"], entry["path"]))
+    if mismatches:
+        print("")
+        print("Manifest mismatches:")
+        for mismatch in mismatches:
+            print("  {:<32} missing {}".format(mismatch["test_id"], mismatch["expected_binary"]))
+
+
+def print_list(manifest, inventory=None, mismatches=None):
+    tests_by_id = manifest_tests_by_id(manifest)
+    print("Suites:")
+    for suite_name, suite in sorted(manifest["suites"].items()):
+        description = suite.get("description", "")
+        print("  {:<24} {}".format(suite_name, description))
+        for member in suite.get("members", []):
+            print("    - {}".format(member))
+        shards = suite.get("shards", {})
+        if isinstance(shards, dict) and shards:
+            print("    shards:")
+            for shard_name in sorted(shards):
+                shard = shards[shard_name]
+                shard_description = ""
+                if isinstance(shard, dict):
+                    shard_description = shard.get("description", "")
+                print("      * {:<20} {}".format(shard_name, shard_description))
+
+    print("")
+    print("Tests:")
+    for test_id in sorted(tests_by_id):
+        test = tests_by_id[test_id]
+        print("  {:<32} {:<10} {:<15} {}".format(
+            test_id,
+            test["backend"],
+            test["parser"],
+            command_to_display(test["command"])))
+    if inventory is not None:
+        print_discovery(inventory, mismatches or [])
+
+
+def print_dry_run(tests):
+    print("Selected tests:")
+    for test in tests:
+        required = "required" if test.get("required", True) else "optional"
+        print("  {:<32} {:<10} {:<15} {:<8} {}".format(
+            test["id"],
+            test["backend"],
+            test["parser"],
+            required,
+            command_to_display(test["command"])))
+
+
+def status_from_exit_code(exit_code):
+    return STATUS_PASSED if exit_code == 0 else STATUS_FAILED
+
+
+def add_kernel_case(cases, current_case, name, state):
+    case_name = name.strip() if name else ""
+    if not case_name:
+        case_name = current_case or "kernel"
+    elif current_case and case_name != current_case:
+        case_name = "{}.{}".format(current_case, case_name)
+    cases.append({
+        "name": case_name,
+        "status": STATUS_PASSED if state == "PASSED" else STATUS_FAILED,
+    })
+
+
+def parse_zircon_kernel_ut(output, exit_code):
+    cases = []
+    current_case = None
+    pending_case = None
+
+    for raw_line in clean_text(output).splitlines():
+        line = strip_log_prefix(raw_line)
+        if not line:
+            continue
+
+        match = re.search(r"^(\S.*?)\s+:\s+Running\s+\d+\s+tests?", line)
+        if match:
+            current_case = match.group(1).strip()
+            pending_case = None
+            continue
+
+        match = re.search(r"^\s*(.*?)\s+:\s+(PASSED|FAILED)\s+\(", line)
+        if match:
+            add_kernel_case(cases, current_case, match.group(1), match.group(2))
+            pending_case = None
+            continue
+
+        match = re.search(r"^\s*(.*?)\s+:\s*$", line)
+        if match:
+            pending_case = match.group(1).strip()
+            continue
+
+        match = re.search(r"^\s*(.*?)\s+:\s+", line)
+        if match:
+            pending_case = match.group(1).strip()
+            continue
+
+        match = re.search(r"^\s*(PASSED|FAILED)\s+\(", line)
+        if match and (pending_case or current_case):
+            add_kernel_case(cases, current_case, pending_case or current_case, match.group(1))
+            pending_case = None
+
+    failed_cases = [case for case in cases if case["status"] == STATUS_FAILED]
+    if failed_cases:
+        return STATUS_FAILED, "{} kernel test case(s) failed".format(len(failed_cases)), cases
+    if exit_code != 0:
+        return STATUS_FAILED, "command exited with status {}".format(exit_code), cases
+    return STATUS_PASSED, None, cases
+
+
+def parse_success_string(output, success_string):
+    if not success_string:
+        return STATUS_FAILED, "success_string parser requires a success_string", None
+    if success_string in clean_text(output):
+        return STATUS_PASSED, None, None
+    return STATUS_FAILED, "success string not found", None
+
+
+def parse_result(parser, exit_code, timed_out, output="", success_string=None):
+    if timed_out:
+        return STATUS_TIMEOUT, "test timed out", None
+    if parser == "zircon_kernel_ut":
+        return parse_zircon_kernel_ut(output, exit_code)
+    if parser == "success_string":
+        return parse_success_string(output, success_string)
+    if parser != "exitcode":
+        return STATUS_FAILED, "unsupported parser {}".format(parser), None
+    status = status_from_exit_code(exit_code)
+    if status == STATUS_FAILED:
+        return status, "command exited with status {}".format(exit_code), None
+    return status, None, None
+
+
+def local_command_args(command):
+    if isinstance(command, list):
+        return [str(part) for part in command]
+    if isinstance(command, str):
+        return command
+    raise CiRunError("local command must be a string or list")
+
+
+def test_log_id(test):
+    return sanitize_id(test["id"])
+
+
+def test_paths(test, logs_dir):
+    safe_id = test_log_id(test)
+    return (os.path.join(logs_dir, "{}.stdout.log".format(safe_id)),
+            os.path.join(logs_dir, "{}.stderr.log".format(safe_id)))
+
+
+def write_logs(stdout_path, stderr_path, stdout, stderr):
+    with open(stdout_path, "w", encoding="utf-8") as output_file:
+        output_file.write(stdout)
+    with open(stderr_path, "w", encoding="utf-8") as output_file:
+        output_file.write(stderr)
+
+
+def make_result(test, status, duration_seconds, exit_code, failure_reason,
+                stdout_path, stderr_path, logs_dir, extra=None):
+    result = {
+        "id": test["id"],
+        "name": test.get("name", test["id"]),
+        "backend": test["backend"],
+        "parser": test["parser"],
+        "required": bool(test.get("required", True)),
+        "suites": list(test.get("_suites", [])),
+        "environment": test.get("environment"),
+        "shard_tags": list(test.get("shard_tags", [])),
+        "selected_shard": test.get("_selected_shard"),
+        "command": command_to_display(test["command"]),
+        "status": status,
+        "duration_seconds": round(duration_seconds, 3),
+        "timeout_seconds": int(test.get("timeout_seconds", 30)),
+        "exit_code": exit_code,
+        "failure_reason": failure_reason,
+        "stdout": os.path.relpath(stdout_path, os.path.dirname(logs_dir)) if stdout_path else None,
+        "stderr": os.path.relpath(stderr_path, os.path.dirname(logs_dir)) if stderr_path else None,
+    }
+    if extra:
+        result.update(extra)
+    return result
+
+
+def run_local_test(test, cwd, logs_dir):
+    stdout_path, stderr_path = test_paths(test, logs_dir)
+    timeout_seconds = int(test.get("timeout_seconds", 30))
+    command = local_command_args(test["command"])
+    start = time.time()
+    timed_out = False
+    exit_code = None
+
+    try:
+        completed = subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, timeout=timeout_seconds,
+                                   shell=isinstance(command, str))
+        stdout = completed.stdout
+        stderr = completed.stderr
+        exit_code = completed.returncode
+    except subprocess.TimeoutExpired as error:
+        timed_out = True
+        stdout = ensure_text(error.stdout)
+        stderr = ensure_text(error.stderr)
+        exit_code = 124
+    except OSError as error:
+        stdout = ""
+        stderr = str(error) + "\n"
+        exit_code = 127
+
+    duration_seconds = time.time() - start
+    status, failure_reason, cases = parse_result(
+        test["parser"], exit_code, timed_out, stdout + "\n" + stderr,
+        test.get("success_string"))
+    write_logs(stdout_path, stderr_path, stdout, stderr)
+    extra = {"cases": cases} if cases else None
+    return make_result(test, status, duration_seconds, exit_code, failure_reason,
+                       stdout_path, stderr_path, logs_dir, extra)
+
+
+class QemuSshBackend:
+    def __init__(self, name, config, fuchsia_dir, logs_dir):
+        self.name = name
+        self.config = config
+        self.fuchsia_dir = fuchsia_dir
+        self.logs_dir = logs_dir
+        self.process = None
+        self.boot_log = None
+        self.boot_log_path = os.path.join(logs_dir, "{}.boot.log".format(sanitize_id(name)))
+        self.health_log_path = os.path.join(logs_dir, "{}.health.log".format(sanitize_id(name)))
+        self.boot_failure = None
+
+    def fx(self):
+        return os.path.join(self.fuchsia_dir, "scripts", "fx")
+
+    def start(self):
+        if self.boot_failure:
+            raise self.boot_failure
+        if self.process:
+            return
+        run_args = [str(arg) for arg in self.config.get("run_args", ["-k", "-n"])]
+        run_args = drop_kvm_for_foreign_arch(run_args, self.fuchsia_dir)
+        self.boot_log = open(self.boot_log_path, "w", encoding="utf-8")
+        cmd = [self.fx(), "run"] + run_args
+        try:
+            self.process = subprocess.Popen(cmd, cwd=self.fuchsia_dir, stdout=self.boot_log,
+                                            stderr=subprocess.STDOUT, preexec_fn=os.setsid)
+        except OSError as error:
+            self.boot_failure = BackendFailure(STATUS_FAILED, "failed to launch QEMU: {}".format(error))
+            raise self.boot_failure
+        self.wait_for_ssh()
+
+    def wait_for_ssh(self):
+        deadline = time.time() + int(self.config.get("boot_timeout_seconds", 180))
+        interval = float(self.config.get("health_check_interval_seconds", 2))
+        health_command = self.config.get("health_command", ["true"])
+        with open(self.health_log_path, "a", encoding="utf-8") as health_log:
+            while time.time() < deadline:
+                if self.process.poll() is not None:
+                    reason = "QEMU exited before SSH became ready with status {}".format(
+                        self.process.returncode)
+                    self.boot_failure = BackendFailure(STATUS_FAILED, reason)
+                    raise self.boot_failure
+                try:
+                    completed = self.run_fx_shell(health_command, timeout_seconds=10)
+                    health_log.write("exit={}\n{}\n{}\n".format(
+                        completed.returncode, ensure_text(completed.stdout),
+                        ensure_text(completed.stderr)))
+                    if completed.returncode == 0:
+                        return
+                except subprocess.TimeoutExpired as error:
+                    health_log.write("timeout\n{}\n{}\n".format(
+                        ensure_text(error.stdout), ensure_text(error.stderr)))
+                time.sleep(interval)
+        self.boot_failure = BackendFailure(STATUS_TIMEOUT, "timed out waiting for QEMU SSH")
+        raise self.boot_failure
+
+    def run_fx_shell(self, command, timeout_seconds):
+        if isinstance(command, list):
+            args = [str(part) for part in command]
+        else:
+            args = [str(command)]
+        return subprocess.run([self.fx(), "shell"] + args, cwd=self.fuchsia_dir, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=timeout_seconds)
+
+    def run_test(self, test):
+        stdout_path, stderr_path = test_paths(test, self.logs_dir)
+        start = time.time()
+        exit_code = None
+        timed_out = False
+        try:
+            self.start()
+            completed = self.run_fx_shell(test["command"], int(test.get("timeout_seconds", 30)))
+            stdout = completed.stdout
+            stderr = completed.stderr
+            exit_code = completed.returncode
+        except subprocess.TimeoutExpired as error:
+            timed_out = True
+            stdout = ensure_text(error.stdout)
+            stderr = ensure_text(error.stderr)
+            exit_code = 124
+        except BackendFailure as error:
+            stdout = ""
+            stderr = error.reason + "\n"
+            status = error.status
+            write_logs(stdout_path, stderr_path, stdout, stderr)
+            return make_result(test, status, time.time() - start, exit_code, error.reason,
+                               stdout_path, stderr_path, self.logs_dir, self.extra_logs())
+        status, failure_reason, cases = parse_result(
+            test["parser"], exit_code, timed_out, stdout + "\n" + stderr,
+            test.get("success_string"))
+        write_logs(stdout_path, stderr_path, stdout, stderr)
+        extra = self.extra_logs()
+        if cases:
+            extra["cases"] = cases
+        return make_result(test, status, time.time() - start, exit_code, failure_reason,
+                           stdout_path, stderr_path, self.logs_dir, extra)
+
+    def extra_logs(self):
+        return {
+            "qemu_log": os.path.relpath(self.boot_log_path, os.path.dirname(self.logs_dir)),
+            "health_log": os.path.relpath(self.health_log_path, os.path.dirname(self.logs_dir)),
+        }
+
+    def close(self):
+        if not self.process:
+            if self.boot_log:
+                self.boot_log.close()
+            return
+        if self.process.poll() is None:
+            shutdown = self.config.get("shutdown_command", ["dm", "shutdown"])
+            try:
+                self.run_fx_shell(shutdown, int(self.config.get("shutdown_timeout_seconds", 10)))
+                self.process.wait(timeout=int(self.config.get("qemu_exit_timeout_seconds", 15)))
+            except (subprocess.SubprocessError, OSError):
+                os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(os.getpgid(self.process.pid), signal.SIGKILL)
+                    self.process.wait(timeout=5)
+        if self.boot_log:
+            self.boot_log.close()
+
+
+class SerialQemuBackend:
+    def __init__(self, name, config, fuchsia_dir, logs_dir):
+        self.name = name
+        self.config = config
+        self.fuchsia_dir = fuchsia_dir
+        self.logs_dir = logs_dir
+        self.process = None
+        self.serial_log = None
+        self.serial_data = bytearray()
+        self.serial_log_path = os.path.join(logs_dir, "{}.serial.log".format(sanitize_id(name)))
+        self.boot_failure = None
+
+    def fx(self):
+        return os.path.join(self.fuchsia_dir, "scripts", "fx")
+
+    def start(self):
+        if self.boot_failure:
+            raise self.boot_failure
+        if self.process:
+            return
+        run_args = [str(arg) for arg in self.config.get("run_args", ["-k"])]
+        run_args = drop_kvm_for_foreign_arch(run_args, self.fuchsia_dir)
+        self.serial_log = open(self.serial_log_path, "w", encoding="utf-8")
+        cmd = [self.fx(), "run"] + run_args
+        try:
+            self.process = subprocess.Popen(
+                cmd,
+                cwd=self.fuchsia_dir,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                preexec_fn=os.setsid)
+            self.wait_for_prompt(0, int(self.config.get("boot_timeout_seconds", 180)))
+            offset = len(self.serial_data)
+            self.send("\r")
+            self.wait_for_prompt(offset, int(self.config.get("boot_timeout_seconds", 180)))
+        except (BackendFailure, OSError) as error:
+            if isinstance(error, BackendFailure):
+                self.boot_failure = error
+            else:
+                self.boot_failure = BackendFailure(
+                    STATUS_FAILED, "failed to launch QEMU serial console: {}".format(error))
+            raise self.boot_failure
+
+    def serial_command_text(self, command):
+        if isinstance(command, list):
+            return " ".join(shlex.quote(str(part)) for part in command)
+        if isinstance(command, str):
+            return command
+        raise CiRunError("serial command must be a string or list")
+
+    def send(self, text):
+        if not self.process or not self.process.stdin:
+            raise BackendFailure(STATUS_FAILED, "QEMU serial stdin is not available")
+        self.process.stdin.write(text.encode("utf-8"))
+        self.process.stdin.flush()
+
+    def append_serial(self, chunk):
+        self.serial_data.extend(chunk)
+        if self.serial_log:
+            self.serial_log.write(ensure_text(chunk))
+            self.serial_log.flush()
+
+    def read_available(self, timeout_seconds):
+        if not self.process or not self.process.stdout:
+            return
+        ready, _, _ = select.select([self.process.stdout.fileno()], [], [], timeout_seconds)
+        if not ready:
+            return
+        chunk = os.read(self.process.stdout.fileno(), 4096)
+        if chunk:
+            self.append_serial(chunk)
+
+    def drain_serial(self):
+        while self.process and self.process.stdout:
+            ready, _, _ = select.select([self.process.stdout.fileno()], [], [], 0)
+            if not ready:
+                return
+            chunk = os.read(self.process.stdout.fileno(), 4096)
+            if not chunk:
+                return
+            self.append_serial(chunk)
+
+    def wait_until(self, predicate, timeout_seconds, description):
+        deadline = time.time() + timeout_seconds
+        while time.time() < deadline:
+            if predicate():
+                return
+            if self.process.poll() is not None:
+                self.drain_serial()
+                if predicate():
+                    return
+                reason = "QEMU exited before {}".format(description)
+                raise BackendFailure(STATUS_FAILED, reason)
+            self.read_available(min(0.2, max(0.0, deadline - time.time())))
+        if predicate():
+            return
+        raise BackendFailure(STATUS_TIMEOUT, "timed out waiting for {}".format(description))
+
+    def wait_for_prompt(self, offset, timeout_seconds):
+        prompt = ensure_text(self.config.get("prompt", "$ ")).encode("utf-8")
+        self.wait_until(lambda: prompt in bytes(self.serial_data[offset:]),
+                        timeout_seconds, "serial shell prompt")
+
+    def wait_for_marker(self, predicate, marker_cmd, timeout_seconds):
+        # Like wait_until, but if the serial console goes quiet without the
+        # completion marker appearing, the marker echo was dropped or corrupted
+        # on the wire; re-send it (idempotent: the command does not re-run and
+        # the saved exit status is reprinted) and keep waiting.
+        deadline = time.time() + timeout_seconds
+        idle_resend_after = 8
+        last_len = len(self.serial_data)
+        last_change = time.time()
+        while time.time() < deadline:
+            if predicate():
+                return
+            if self.process.poll() is not None:
+                self.drain_serial()
+                if predicate():
+                    return
+                raise BackendFailure(
+                    STATUS_FAILED,
+                    "QEMU exited before serial command completion marker")
+            self.read_available(min(0.2, max(0.0, deadline - time.time())))
+            now = time.time()
+            if len(self.serial_data) != last_len:
+                last_len = len(self.serial_data)
+                last_change = now
+            elif now - last_change >= idle_resend_after:
+                try:
+                    self.send(marker_cmd)
+                except BackendFailure:
+                    pass
+                last_change = now
+        if predicate():
+            return
+        raise BackendFailure(
+            STATUS_TIMEOUT,
+            "timed out waiting for serial command completion marker")
+
+    def wait_for_exit(self, timeout_seconds):
+        deadline = time.time() + timeout_seconds
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                self.drain_serial()
+                return True
+            self.read_available(min(0.2, max(0.0, deadline - time.time())))
+        return self.process.poll() is not None
+
+    def run_test(self, test):
+        stdout_path, stderr_path = test_paths(test, self.logs_dir)
+        start = time.time()
+        exit_code = None
+        command_offset = 0
+        output = ""
+        stderr = ""
+        try:
+            self.start()
+            # Re-sync to a clean, idle shell prompt before issuing the command.
+            # The serial console is shared across tests, and sending into a busy
+            # console drops the leading bytes of the command line (seen as a
+            # corrupted completion marker), so drain to a fresh prompt first.
+            sync_offset = len(self.serial_data)
+            self.send("\r")
+            self.wait_for_prompt(sync_offset,
+                                 int(self.config.get("prompt_timeout_seconds", 30)))
+            offset = len(self.serial_data)
+            command_offset = offset
+            marker = "__CI_DONE_{}__".format(uuid.uuid4().hex)
+            marker_re = re.compile(re.escape(marker).encode("utf-8") + rb"(\d+)")
+            match_holder = [None]
+
+            def saw_marker():
+                match = marker_re.search(bytes(self.serial_data[offset:]))
+                if match:
+                    match_holder[0] = match
+                    return True
+                return False
+
+            command = self.serial_command_text(test["command"])
+            # Save the command's exit status in a shell variable so the marker
+            # echo can be re-sent verbatim if the serial line corrupts it,
+            # without re-running the command or losing its real exit code.
+            rc_var = "__ci_rc"
+            marker_cmd = "echo {}${{{}}}\r".format(marker, rc_var)
+            self.send("{}; {}=$?; {}".format(command, rc_var, marker_cmd))
+            self.wait_for_marker(saw_marker, marker_cmd,
+                                 int(test.get("timeout_seconds", 30)))
+            output = clean_text(bytes(self.serial_data[offset:]))
+            exit_code = int(match_holder[0].group(1))
+        except BackendFailure as error:
+            output = clean_text(bytes(self.serial_data[command_offset:])) if command_offset else \
+                clean_text(bytes(self.serial_data))
+            stderr = error.reason + "\n"
+            exit_code = 124 if error.status == STATUS_TIMEOUT else exit_code
+            write_logs(stdout_path, stderr_path, output, stderr)
+            return make_result(test, error.status, time.time() - start, exit_code, error.reason,
+                               stdout_path, stderr_path, self.logs_dir, self.extra_logs())
+
+        status, failure_reason, cases = parse_result(
+            test["parser"], exit_code, False, output, test.get("success_string"))
+        write_logs(stdout_path, stderr_path, output, stderr)
+        extra = self.extra_logs()
+        if cases:
+            extra["cases"] = cases
+        return make_result(test, status, time.time() - start, exit_code, failure_reason,
+                           stdout_path, stderr_path, self.logs_dir, extra)
+
+    def extra_logs(self):
+        return {
+            "serial_log": os.path.relpath(self.serial_log_path, os.path.dirname(self.logs_dir)),
+        }
+
+    def close(self):
+        if not self.process:
+            if self.serial_log:
+                self.serial_log.close()
+            return
+        if self.process.poll() is None:
+            shutdown = self.serial_command_text(self.config.get("shutdown_command", "dm shutdown"))
+            try:
+                self.send("{}\r".format(shutdown))
+                if not self.wait_for_exit(int(self.config.get("qemu_exit_timeout_seconds", 15))):
+                    os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
+                    try:
+                        self.process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(os.getpgid(self.process.pid), signal.SIGKILL)
+                        self.process.wait(timeout=5)
+            except (BackendFailure, OSError, subprocess.SubprocessError):
+                try:
+                    os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
+                    try:
+                        self.process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(os.getpgid(self.process.pid), signal.SIGKILL)
+                        self.process.wait(timeout=5)
+                except OSError:
+                    pass
+        if self.serial_log:
+            self.serial_log.close()
+
+
+class UserbootQemuBackend:
+    def __init__(self, name, config, fuchsia_dir, logs_dir):
+        self.name = name
+        self.config = config
+        self.fuchsia_dir = fuchsia_dir
+        self.logs_dir = logs_dir
+        self.process = None
+        self.serial_log_path = None
+
+    def run_zircon(self):
+        return os.path.join(self.fuchsia_dir, "zircon", "scripts", "run-zircon")
+
+    def qemu_dir(self):
+        return os.path.join(
+            self.fuchsia_dir, "buildtools", host_buildtools_platform(), "qemu", "bin")
+
+    def target_arch(self):
+        # Boot the kernel that matches the build .config's target arch. The
+        # manifest's static "arch" is only a last-resort default: an arm64 tree
+        # has no build-x64/zircon.bin, so honoring the target arch is what makes
+        # the userboot test boot the arm64 kernel instead of a missing x64 one.
+        return config_target_arch(self.fuchsia_dir)
+
+    def build_dir(self):
+        build_dir = self.config.get("zircon_build_dir")
+        if build_dir:
+            return resolve_path(self.fuchsia_dir, build_dir)
+        arch = self.target_arch()
+        return os.path.join(self.fuchsia_dir, "out", "build-zircon", "build-{}".format(arch))
+
+    def run_args(self, test):
+        arch = self.target_arch()
+        command = str(test["command"]).lstrip("/")
+        args = [
+            self.run_zircon(),
+            "-a", arch,
+            "-o", self.build_dir(),
+            "-q", self.qemu_dir(),
+            "-c", "userboot={}".format(command),
+            "-c", "userboot.shutdown",
+        ]
+        # KVM (-k) cannot accelerate a foreign-arch guest, so drop it when the
+        # target arch differs from the x86 host, matching the ssh/serial paths.
+        for arg in drop_kvm_for_foreign_arch(
+                [str(arg) for arg in self.config.get("run_args", [])], self.fuchsia_dir):
+            args.append(arg)
+        for arg in test.get("run_args", []):
+            args.append(str(arg))
+        return args
+
+    def run_test(self, test):
+        stdout_path, stderr_path = test_paths(test, self.logs_dir)
+        self.serial_log_path = os.path.join(
+            self.logs_dir,
+            "{}.{}.serial.log".format(sanitize_id(self.name), test_log_id(test)))
+        start = time.time()
+        timeout_seconds = int(test.get("timeout_seconds", 120))
+        exit_code = None
+        timed_out = False
+        output = ""
+        stderr = ""
+
+        with open(self.serial_log_path, "w", encoding="utf-8") as serial_log:
+            try:
+                self.process = subprocess.Popen(
+                    self.run_args(test),
+                    cwd=self.fuchsia_dir,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    preexec_fn=os.setsid)
+            except OSError as error:
+                stderr = "failed to launch QEMU userboot test: {}\n".format(error)
+                write_logs(stdout_path, stderr_path, "", stderr)
+                return make_result(test, STATUS_FAILED, time.time() - start, exit_code,
+                                   stderr.strip(), stdout_path, stderr_path, self.logs_dir,
+                                   self.extra_logs())
+
+            try:
+                stdout, _ = self.process.communicate(timeout=timeout_seconds)
+                output = ensure_text(stdout)
+                serial_log.write(output)
+                exit_code = self.process.returncode
+            except subprocess.TimeoutExpired as error:
+                timed_out = True
+                output = ensure_text(error.stdout)
+                serial_log.write(output)
+                exit_code = 124
+                try:
+                    os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(os.getpgid(self.process.pid), signal.SIGKILL)
+                    self.process.wait(timeout=5)
+                except OSError:
+                    pass
+
+        status, failure_reason, cases = parse_result(
+            test["parser"], exit_code, timed_out, output, test.get("success_string"))
+        write_logs(stdout_path, stderr_path, output, stderr)
+        extra = self.extra_logs()
+        if cases:
+            extra["cases"] = cases
+        return make_result(test, status, time.time() - start, exit_code, failure_reason,
+                           stdout_path, stderr_path, self.logs_dir, extra)
+
+    def extra_logs(self):
+        return {
+            "serial_log": os.path.relpath(self.serial_log_path, os.path.dirname(self.logs_dir)),
+        }
+
+
+def run_unsupported_test(test, logs_dir):
+    stdout_path, stderr_path = test_paths(test, logs_dir)
+    message = (
+        "backend {} is not implemented; supported backend types are local, qemu_ssh, "
+        "qemu_serial, and qemu_userboot\n"
+    ).format(test["backend"])
+    write_logs(stdout_path, stderr_path, "", message)
+    return make_result(test, STATUS_UNSUPPORTED, 0.0, None, message.strip(),
+                       stdout_path, stderr_path, logs_dir)
+
+
+def run_arch_skipped_test(test, logs_dir, target_arch):
+    """Skips a test whose required_arch does not include the target arch.
+
+    Guest tests need a nested hypervisor and an arch-matched guest kernel, so
+    they declare required_arch (e.g. arm64) and are skipped -- not run and not
+    counted as failures -- on other target arches.
+    """
+    stdout_path, stderr_path = test_paths(test, logs_dir)
+    message = "skipped: requires arch {}, target is {}\n".format(
+        "/".join(test["required_arch"]), target_arch)
+    write_logs(stdout_path, stderr_path, "", message)
+    return make_result(test, STATUS_SKIPPED, 0.0, None, message.strip(),
+                       stdout_path, stderr_path, logs_dir)
+
+
+def run_disabled_test(test, logs_dir):
+    """Skips a test explicitly disabled in the manifest.
+
+    A disabled test sets "disabled": true with a "disabled_reason". It is
+    skipped -- not run and not counted as a failure -- so a known base-infra
+    flake does not gate the suite. This is not a retry: the test is not run at
+    all. Re-enable it once the underlying flake is fixed.
+    """
+    stdout_path, stderr_path = test_paths(test, logs_dir)
+    reason = test.get("disabled_reason", "disabled in manifest")
+    message = "skipped: {}\n".format(reason)
+    write_logs(stdout_path, stderr_path, "", message)
+    return make_result(test, STATUS_SKIPPED, 0.0, None, message.strip(),
+                       stdout_path, stderr_path, logs_dir)
+
+
+def run_test_once(manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_backends):
+    backends = manifest["backends"]
+    backend_name = test["backend"]
+    backend = backends.get(backend_name)
+    if backend is None:
+        raise CiRunError("test {} uses unknown backend {}".format(test["id"], backend_name))
+
+    backend_type = backend.get("type")
+    if backend_type == "local":
+        return run_local_test(test, fuchsia_dir, logs_dir)
+    if backend_type == "qemu_ssh":
+        qemu = qemu_backends.setdefault(
+            backend_name, QemuSshBackend(backend_name, backend, fuchsia_dir, logs_dir))
+        return qemu.run_test(test)
+    if backend_type == "qemu_serial":
+        qemu = serial_backends.setdefault(
+            backend_name, SerialQemuBackend(backend_name, backend, fuchsia_dir, logs_dir))
+        return qemu.run_test(test)
+    if backend_type == "qemu_userboot":
+        qemu = UserbootQemuBackend(backend_name, backend, fuchsia_dir, logs_dir)
+        return qemu.run_test(test)
+    return run_unsupported_test(test, logs_dir)
+
+
+
+
+def run_tests(manifest, tests, fuchsia_dir, out_dir):
+    logs_dir = os.path.join(out_dir, "logs")
+    # Start from an empty log directory. report.json is rewritten per run, so
+    # logs left by an earlier run no longer correspond to it. On a CI agent that
+    # reuses its workspace those stale files are misleading: logs named for a
+    # retry attempt survive from before retries were removed, which reads as if
+    # this run retried a test.
+    if os.path.isdir(logs_dir):
+        shutil.rmtree(logs_dir)
+    ensure_dir(logs_dir)
+    target_arch = config_target_arch(fuchsia_dir)
+    results = []
+    qemu_backends = {}
+    serial_backends = {}
+
+    try:
+        for test in tests:
+            # Skip tests explicitly disabled in the manifest (e.g. a known
+            # base-infra flake), before any arch or backend handling.
+            if test.get("disabled"):
+                results.append(run_disabled_test(test, logs_dir))
+                continue
+            # Skip tests that require a different target arch (e.g. arm64-only
+            # guest tests on an x64 target); they are not applicable, not failures.
+            required_arch = test.get("required_arch")
+            if isinstance(required_arch, str):
+                required_arch = [required_arch]
+            if required_arch and target_arch not in required_arch:
+                results.append(run_arch_skipped_test(test, logs_dir, target_arch))
+                continue
+            # Each test runs exactly once. Retries are forbidden -- a flaky test
+            # must be fixed, not re-run until it passes.
+            result = run_test_once(
+                manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_backends)
+            results.append(result)
+    finally:
+        for qemu in serial_backends.values():
+            qemu.close()
+        for qemu in qemu_backends.values():
+            qemu.close()
+
+    return results
+
+
+def summarize(results):
+    summary = {key: 0 for key in
+               ("passed", "failed", "skipped", "timeout", "unsupported", "required_failed")}
+    summary["total"] = len(results)
+    for result in results:
+        status = result["status"]
+        if status in summary:
+            summary[status] += 1
+        if (result.get("required", True)
+                and status not in (STATUS_PASSED, STATUS_SKIPPED)):
+            summary["required_failed"] += 1
+    return summary
+
+
+def artifact_path(path, out_dir):
+    return os.path.relpath(path, out_dir)
+
+
+def artifact_manifest(out_dir, report_path, junit_path):
+    artifacts = {
+        "report": artifact_path(report_path, out_dir),
+        "logs": "logs",
+    }
+    if junit_path:
+        artifacts["junit"] = artifact_path(junit_path, out_dir)
+    return artifacts
+
+
+def junit_metadata_text(result):
+    lines = [
+        "suite: {}".format(",".join(result.get("suites", [])) or "selected-tests"),
+        "test_id: {}".format(result["id"]),
+        "backend: {}".format(result["backend"]),
+        "parser: {}".format(result["parser"]),
+        "command: {}".format(result["command"]),
+        "required: {}".format(result["required"]),
+        "timeout_seconds: {}".format(result["timeout_seconds"]),
+        "duration_seconds: {}".format(result["duration_seconds"]),
+        "status: {}".format(result["status"]),
+        "exit_code: {}".format(result["exit_code"]),
+        "failure_reason: {}".format(result["failure_reason"] or ""),
+    ]
+    for key in ("stdout", "stderr", "qemu_log", "health_log", "serial_log"):
+        if result.get(key):
+            lines.append("{}: {}".format(key, result[key]))
+    return "\n".join(lines)
+
+
+def junit_properties(testcase, result):
+    properties = ET.SubElement(testcase, "properties")
+    values = {
+        "suite": ",".join(result.get("suites", [])),
+        "test_id": result["id"],
+        "backend": result["backend"],
+        "parser": result["parser"],
+        "command": result["command"],
+        "required": str(result["required"]).lower(),
+        "timeout_seconds": str(result["timeout_seconds"]),
+        "duration_seconds": str(result["duration_seconds"]),
+        "status": result["status"],
+        "exit_code": "" if result["exit_code"] is None else str(result["exit_code"]),
+        "failure_reason": result["failure_reason"] or "",
+    }
+    for name in sorted(values):
+        ET.SubElement(properties, "property", {
+            "name": name,
+            "value": values[name],
+        })
+
+
+def write_junit_report(path, report):
+    ensure_dir(os.path.dirname(path))
+    results = report["tests"]
+    failures = sum(1 for result in results if result["status"] == STATUS_FAILED)
+    errors = sum(1 for result in results if result["status"] == STATUS_TIMEOUT)
+    skipped = sum(1 for result in results if result["status"] in
+                  (STATUS_SKIPPED, STATUS_UNSUPPORTED))
+    root = ET.Element("testsuites")
+    testsuite = ET.SubElement(root, "testsuite", {
+        "name": "ci-run",
+        "tests": str(len(results)),
+        "failures": str(failures),
+        "errors": str(errors),
+        "skipped": str(skipped),
+        "time": "{:.3f}".format(report["duration_seconds"]),
+    })
+    suite_properties = ET.SubElement(testsuite, "properties")
+    ET.SubElement(suite_properties, "property", {
+        "name": "selected_suites",
+        "value": ",".join(report["selected_suites"]),
+    })
+    ET.SubElement(suite_properties, "property", {
+        "name": "selected_tests",
+        "value": ",".join(report["selected_tests"]),
+    })
+    ET.SubElement(suite_properties, "property", {
+        "name": "selected_shard",
+        "value": report.get("selected_shard") or "",
+    })
+    for result in results:
+        suites = result.get("suites", [])
+        suite_name = suites[0] if suites else "selected-tests"
+        testcase = ET.SubElement(testsuite, "testcase", {
+            "classname": "ci-run.{}".format(sanitize_id(suite_name)),
+            "name": result["id"],
+            "time": "{:.3f}".format(result["duration_seconds"]),
+        })
+        junit_properties(testcase, result)
+        if result["status"] == STATUS_FAILED:
+            failure = ET.SubElement(testcase, "failure", {
+                "message": result["failure_reason"] or "test failed",
+                "type": STATUS_FAILED,
+            })
+            failure.text = junit_metadata_text(result)
+        elif result["status"] == STATUS_TIMEOUT:
+            error = ET.SubElement(testcase, "error", {
+                "message": result["failure_reason"] or "test timed out",
+                "type": STATUS_TIMEOUT,
+            })
+            error.text = junit_metadata_text(result)
+        elif result["status"] in (STATUS_SKIPPED, STATUS_UNSUPPORTED):
+            skipped = ET.SubElement(testcase, "skipped", {
+                "message": result["failure_reason"] or result["status"],
+                "type": result["status"],
+            })
+            skipped.text = junit_metadata_text(result)
+        ET.SubElement(testcase, "system-out").text = junit_metadata_text(result)
+    ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+
+def write_report(path, manifest_path, selected_suites, selected_tests, results, start_time,
+                 end_time, artifacts, selected_shard):
+    summary = summarize(results)
+    report = {
+        "schema_version": 1,
+        "run_id": str(uuid.uuid4()),
+        "manifest": os.path.abspath(manifest_path),
+        "artifacts": artifacts,
+        "started_at_unix": round(start_time, 3),
+        "ended_at_unix": round(end_time, 3),
+        "duration_seconds": round(end_time - start_time, 3),
+        "selected_suites": selected_suites,
+        "selected_tests": selected_tests,
+        "selected_shard": selected_shard,
+        "summary": summary,
+        "tests": results,
+    }
+    with open(path, "w", encoding="utf-8") as output_file:
+        json.dump(report, output_file, indent=2, sort_keys=True)
+        output_file.write("\n")
+    return report
+
+
+FAILURE_LOG_TAIL_LINES = 40
+
+
+def print_failure_details(report):
+    """Prints the tail of the output of each test that failed or timed out.
+
+    Per-test logs live in the run's output directory, which a CI job may not
+    archive, so a failure that does not reproduce locally can be impossible to
+    diagnose after the build. Echoing the output into the run's own console
+    keeps the evidence with the build that produced it.
+    """
+    failures = [test for test in report["tests"]
+                if test["status"] in (STATUS_FAILED, STATUS_TIMEOUT)]
+    if not failures:
+        return
+    out_dir = os.path.dirname(report["report_path"])
+    for test in failures:
+        print("")
+        print("---- {} ({}) ----".format(test["id"], test["status"]))
+        if test.get("failure_reason"):
+            print("reason: {}".format(test["failure_reason"]))
+        for stream in ("stdout", "stderr"):
+            relative_path = test.get(stream)
+            if not relative_path:
+                continue
+            try:
+                with open(os.path.join(out_dir, relative_path),
+                          "r", encoding="utf-8", errors="replace") as log_file:
+                    lines = log_file.read().splitlines()
+            except OSError:
+                continue
+            if not lines:
+                continue
+            tail = lines[-FAILURE_LOG_TAIL_LINES:]
+            print("-- {} (last {} of {} lines) --".format(
+                stream, len(tail), len(lines)))
+            for line in tail:
+                print("  " + line)
+
+
+def print_summary(report):
+    summary = report["summary"]
+    print("")
+    print("CI summary:")
+    for key in ("total", "passed", "failed", "timeout", "unsupported", "required_failed"):
+        print("  {:<16} {}".format(key + ":", summary[key]))
+    print("  report:           {}".format(report["report_path"]))
+    if report.get("junit_path"):
+        print("  junit:            {}".format(report["junit_path"]))
+    if report.get("discovered_tests_path"):
+        print("  discovered:       {}".format(report["discovered_tests_path"]))
+    print_failure_details(report)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description="Run fuchsia-2018 CI tests.")
+    parser.add_argument("--fuchsia-dir", required=True)
+    parser.add_argument("--manifest")
+    parser.add_argument("--out-dir")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--suite", action="append", default=[])
+    parser.add_argument("--test", action="append", default=[])
+    parser.add_argument("--shard",
+                        help="run one named shard from the selected suite")
+    parser.add_argument("--discover-tests", action="store_true",
+                        help="discover target tests from built 2018 image manifests")
+    parser.add_argument("--check-discovered-tests", action="store_true",
+                        help="fail preflight when direct target binaries are missing from built manifests")
+    parser.add_argument("--write-discovered-tests",
+                        help="write discovered target tests to this path relative to <out-dir>")
+    parser.add_argument("--junit", action="store_true",
+                        help="write JUnit XML to <out-dir>/junit.xml")
+    parser.add_argument("--junit-output",
+                        help="write JUnit XML to this path relative to <out-dir>")
+    return parser.parse_args(argv)
+
+
+def main(argv):
+    args = parse_args(argv)
+    fuchsia_dir = os.path.abspath(args.fuchsia_dir)
+    manifest_path = resolve_path(fuchsia_dir, args.manifest) if args.manifest else \
+        os.path.join(fuchsia_dir, "scripts", "devshell", "ci-manifest.json")
+    out_dir = resolve_path(fuchsia_dir, args.out_dir) if args.out_dir else \
+        os.path.join(fuchsia_dir, "out", "ci")
+
+    manifest = load_manifest(manifest_path)
+    inventory = None
+    if args.discover_tests or args.write_discovered_tests or args.check_discovered_tests:
+        inventory = discover_target_inventory(fuchsia_dir)
+
+    if args.list:
+        mismatches = []
+        if inventory is not None:
+            manifest_tests = [
+                test for test in manifest_tests_by_id(manifest).values()
+                if checkable_direct_target_test(test)
+            ]
+            mismatches = manifest_mismatches(manifest_tests, inventory)
+        print_list(manifest, inventory, mismatches)
+        return 0
+
+    tests = resolve_selection(manifest, args.suite, args.test, args.shard)
+    # A test tagged with required_arch is only required on those target arches.
+    # For example the guest virtualization test needs nested virtualization,
+    # which only works on the arm64 EL2 target here, so it is required on arm64
+    # but best-effort (non-required) on x64. This can only relax requiredness,
+    # never force a test that is already optional to be required.
+    target_arch = config_target_arch(fuchsia_dir)
+    for test in tests:
+        required_arch = test.get("required_arch")
+        if required_arch:
+            test["required"] = test["required"] and target_arch in required_arch
+    mismatches = []
+    if inventory is not None:
+        mismatches = manifest_mismatches(tests, inventory)
+        if args.check_discovered_tests and mismatches:
+            mismatch_lines = []
+            for mismatch in mismatches:
+                source_manifest = mismatch["source_manifest"] or "available build manifests"
+                mismatch_lines.append(
+                    "{} expects {} which is missing from {}".format(
+                        mismatch["test_id"], mismatch["expected_binary"], source_manifest))
+            raise CiRunError("preflight manifest mismatch:\n{}".format("\n".join(mismatch_lines)))
+    if args.dry_run:
+        print_dry_run(tests)
+        return 0
+
+    ensure_dir(out_dir)
+    start_time = time.time()
+    results = run_tests(manifest, tests, fuchsia_dir, out_dir)
+    end_time = time.time()
+    report_path = os.path.join(out_dir, "report.json")
+    discovered_tests_path = None
+    if args.write_discovered_tests:
+        discovered_tests_path = resolve_output_path(out_dir, args.write_discovered_tests)
+    junit_path = None
+    if args.junit or args.junit_output:
+        junit_path = resolve_output_path(out_dir, args.junit_output or "junit.xml")
+    report = write_report(
+        report_path,
+        manifest_path,
+        args.suite,
+        args.test,
+        results,
+        start_time,
+        end_time,
+        artifact_manifest(out_dir, report_path, junit_path),
+        args.shard)
+    if discovered_tests_path and inventory is not None:
+        write_discovered_tests(discovered_tests_path, inventory, mismatches)
+    if junit_path:
+        write_junit_report(junit_path, report)
+    report["report_path"] = report_path
+    if junit_path:
+        report["junit_path"] = junit_path
+    if discovered_tests_path:
+        report["discovered_tests_path"] = discovered_tests_path
+    print_summary(report)
+    return 1 if report["summary"]["required_failed"] else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except CiRunError as error:
+        print("ci-run: {}".format(error), file=sys.stderr)
+        sys.exit(2)
