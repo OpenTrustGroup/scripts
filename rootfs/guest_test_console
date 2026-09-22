@@ -7,9 +7,9 @@
 # /etc/inittab.guest_test. It announces that a shell is about to exist and then
 # becomes that shell.
 #
-# The marker below is for whoever reads the boot log. A test cannot wait for it,
-# because it attaches to a guest that has usually been running since the suite
-# started and scrolled the marker past long ago; it asks the shell to identify
+# The marker below is for whoever reads the boot log. A test does not wait for
+# it: it attaches its console after asking the manager to launch the guest, so
+# the marker may already have gone past, and it asks the shell to identify
 # itself instead. Printing it here rather than from a sysinit line still means
 # that seeing it in the log means a shell exists.
 #

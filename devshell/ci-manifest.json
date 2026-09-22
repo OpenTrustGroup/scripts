@@ -595,7 +595,7 @@
     {
       "id": "target.guest.openddk_manager",
       "name": "Guest test harness manager client",
-      "description": "Drives the guest test harness's open-ddk GuestManager client against the guest_manager the system runs: the service open, the old-wire request and reply encoding, the GuestError a call reports, and the Show guest-table decoder. It launches and stops no guest, so it leaves the running system as it was, which is what lets it gate the harness on an image that cannot boot a guest.",
+      "description": "Drives the guest test harness's open-ddk GuestManager client against the guest_manager the system runs: the service open, the old-wire request and reply encoding, the GuestError a call reports, and the Show guest-table decoder. It launches and stops no guest, so it leaves the running system as it was and reports on the client itself whatever state the guests are in.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
@@ -610,7 +610,7 @@
     {
       "id": "target.guest.vsock",
       "name": "Guest vsock end to end",
-      "description": "Runs virtio_vsock_test_util over the console of the tbox Linux guest, against the out-of-process virtio-vsock device: the host accepts the connection the guest opens and opens three more back to it. The CI image starts no guest, so it launches the guest unless a test before it already did, and leaves it running for the tests that follow.",
+      "description": "Runs virtio_vsock_test_util over the console of the tbox Linux guest, against the out-of-process virtio-vsock device: the host accepts the connection the guest opens and opens three more back to it. It launches the guest itself and destroys it again, so it starts from a guest that has just booted.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
@@ -625,7 +625,7 @@
     {
       "id": "target.guest.vsock_perf",
       "name": "Guest vsock throughput and latency",
-      "description": "Measures vsock round-trip latency and throughput against virtio_vsock_test_util in the tbox Linux guest, which it launches unless a test before it already did. It reports numbers rather than asserting on them, so it gates the path staying usable, not a performance target.",
+      "description": "Measures vsock round-trip latency and throughput against virtio_vsock_test_util in the tbox Linux guest, which it launches and destroys around the benchmark. It reports numbers rather than asserting on them, so it gates the path staying usable, not a performance target.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
@@ -640,7 +640,7 @@
     {
       "id": "target.guest.zenoh_vsock_e2e",
       "name": "Zenoh over guest vsock end to end",
-      "description": "Runs zenoh_vsock_peer in the tbox Linux guest and a zenoh subscriber on the Fuchsia side, and checks a sample published in the guest arrives over vsock. It launches the guest unless a test before it already did, and leaves it running for the tests that follow.",
+      "description": "Runs zenoh_vsock_peer in the tbox Linux guest and a zenoh subscriber on the Fuchsia side, and checks a sample published in the guest arrives over vsock. It launches the guest itself and destroys it again, so it starts from a guest that has just booted.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
