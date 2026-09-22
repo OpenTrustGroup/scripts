@@ -21,6 +21,12 @@
 ::sysinit:cp /etc/network/interfaces.tbox /etc/network/interfaces
 ::sysinit:cp /etc/hostname.tbox /etc/hostname
 ::sysinit:/etc/init.d/rc.init
+# The test programs themselves, on a read-only romfs disk the vmm attaches when
+# the guest configuration names one. They used to be files in this rootfs,
+# which is one archive shared by every guest of every venue; a disk is carried
+# only by the guest that asked for it. This runs after rc.init because that is
+# what mounts /dev, and so what makes the disk a device node.
+::sysinit:/bin/mount_test_utils
 hvc0::respawn:/bin/guest_test_console
 ::ctrlaltdel:/sbin/poweroff
 ::shutdown:/etc/init.d/rc.shutdown

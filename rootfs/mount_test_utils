@@ -1,0 +1,21 @@
+#!/bin/sh
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+#
+# Mounts the guest test utilities, started from /etc/inittab.guest_test.
+#
+# The utilities are not in this rootfs, which every guest of every venue
+# unpacks into its memory. They arrive on a read-only romfs disk that the vmm
+# attaches only to a guest whose configuration names one. The disk is looked
+# for rather than assumed, so a guest launched without one still boots to a
+# shell, just with nothing under /test_utils.
+#
+# This is a script rather than a line in the inittab because busybox init runs
+# any command holding a shell metacharacter as "sh -c 'exec <command>'", and
+# the exec it prepends replaces the shell with the first command of a "test
+# ... && mount ..." chain, so the mount never runs.
+
+if [ -b /dev/vda ]; then
+    mount -t romfs -o ro /dev/vda /test_utils
+fi
