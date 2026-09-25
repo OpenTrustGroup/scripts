@@ -1,0 +1,338 @@
+#!/bin/bash
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+### install an AArch64 ASan runtime this kernel can actually run
+## usage: fx asan-runtime [--fetch | --relink | --restore | --check]
+##
+##   --fetch     download the prepared runtime from the component server and
+##               install it over the clang prebuilt (the default)
+##   --relink    build it here instead, from the prebuilt's own static
+##               archives, and leave a publishable tarball under
+##               out/asan-runtime/
+##   --restore   put the vendor's runtime back
+##   --check     report which runtime is installed, and exit
+##
+## The clang 7 prebuilt's libclang_rt.asan-aarch64.so cannot work in this tree
+## as the vendor ships it, for two independent reasons:
+##
+##   * it calls zx_vmar_map()/zx_vmar_allocate() with the map flags LAST, and
+##     nebula's syscalls.abigen puts them SECOND, so its first internal mapping
+##     dies with ZX_ERR_BAD_HANDLE before main;
+##   * it predates the AArch64 shadow call stack and writes x18 as a scratch
+##     register in 16 of its functions, while every rust crate here is built
+##     -Zfixed-x18 -Zsanitizer=shadow-call-stack and holds a live SCS pointer
+##     there.
+##
+## This repairs both without fetching or rebuilding a toolchain.  The prebuilt
+## is a CIPD download and is not under version control, so the replacement
+## cannot ride a change -- it is either fetched or rebuilt here.  The vendor
+## runtime is kept beside it as .ORIG and nothing else in the tree is touched.
+##
+## Nothing links this unless select_variant names a target, so installing it
+## changes no ordinary build.  See docs/otgos/asan.md.
+
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"/lib/vars.sh
+# Not fx-config-read: `fx download-prebuilts` calls this before there is any
+# build configuration to read, and only --relink needs one. Read what is there
+# and let that mode complain if it is not enough.
+fx-prebuilts-config-read-if-present > /dev/null || true
+fx-config-read-if-present > /dev/null || true
+
+set -eo pipefail; [[ "${TRACE}" ]] && set -x
+
+readonly SERVER_URL="http://www/components/nebula/asan-runtime"
+
+readonly CLANG_DIR="${FUCHSIA_DIR}/zircon/prebuilt/downloads/clang"
+readonly RT_DIR="${CLANG_DIR}/lib/clang/7.0.0/lib/fuchsia"
+readonly ASAN_LIB_DIR="${CLANG_DIR}/lib/aarch64-fuchsia/lib/asan"
+readonly SO="${RT_DIR}/libclang_rt.asan-aarch64.so"
+readonly ORIG="${SO}.ORIG"
+# Which clang prebuilt the installed runtime was derived from, and its own
+# sha1.  A re-download of the toolchain rewrites the whole clang directory, so
+# the stamp goes with it and the next run re-installs.
+readonly STAMP="${SO}.otg-stamp"
+readonly CLANG_STAMP="${FUCHSIA_DIR}/zircon/prebuilt/downloads/clang.stamp"
+
+MODE="fetch"
+while [[ $# -gt 0 ]]; do
+  case "${1}" in
+    --fetch|--relink|--restore|--check) MODE="${1#--}" ;;
+    -h|--help) fx-command-help; exit 0 ;;
+    *) echo >&2 "unknown argument: ${1}"; fx-command-help; exit 1 ;;
+  esac
+  shift
+done
+
+if [[ ! -f "${SO}" ]]; then
+  echo >&2 "!! ${SO} is missing."
+  echo >&2 "   Run \`fx download-prebuilts\` first."
+  exit 1
+fi
+
+clang_version() { cat "${CLANG_STAMP}" 2>/dev/null || echo unknown; }
+sha1_of() { sha1sum "${1}" | cut -d' ' -f1; }
+readonly CLANG_VERSION="$(clang_version)"
+readonly TARBALL="asan-runtime-aarch64-${CLANG_VERSION}.tar.gz"
+
+# usage: write_stamp
+function write_stamp {
+  echo "${CLANG_VERSION} $(sha1_of "${SO}")" > "${STAMP}"
+}
+
+# usage: report_state
+# Prints one line and returns 0 when the replacement is installed and current.
+function report_state {
+  if [[ ! -f "${ORIG}" || ! -f "${STAMP}" ]]; then
+    echo "vendor runtime installed (ASan cannot work)"
+    return 1
+  fi
+  local stamped_clang stamped_sha
+  read -r stamped_clang stamped_sha < "${STAMP}"
+  if [[ "${stamped_clang}" != "${CLANG_VERSION}" ]]; then
+    echo "runtime was built for clang ${stamped_clang}, prebuilt is now" \
+         "${CLANG_VERSION} (stale)"
+    return 1
+  fi
+  if [[ "${stamped_sha}" != "$(sha1_of "${SO}")" ]]; then
+    echo "runtime does not match its stamp (overwritten?)"
+    return 1
+  fi
+  echo "replacement runtime installed, for clang ${CLANG_VERSION}"
+  return 0
+}
+
+# usage: keep_original
+function keep_original {
+  if [[ ! -f "${ORIG}" ]]; then
+    cp -p "${SO}" "${ORIG}"
+    echo "kept the vendor runtime at ${ORIG}"
+  fi
+}
+
+# usage: install_from <file>
+function install_from {
+  keep_original
+  cp "${1}" "${SO}"
+  chmod u+w "${SO}"
+  write_stamp
+  echo "installed ${SO}"
+}
+
+##############################################################################
+# --check
+##############################################################################
+if [[ "${MODE}" = "check" ]]; then
+  report_state || exit 1
+  exit 0
+fi
+
+##############################################################################
+# --restore
+##############################################################################
+if [[ "${MODE}" = "restore" ]]; then
+  if [[ ! -f "${ORIG}" ]]; then
+    echo "nothing to restore: no ${ORIG}"
+    exit 0
+  fi
+  cp -p "${ORIG}" "${SO}"
+  rm -f -- "${STAMP}"
+  echo "restored the vendor runtime; ASan will now die in zx_vmar_map"
+  exit 0
+fi
+
+##############################################################################
+# --fetch
+##############################################################################
+if [[ "${MODE}" = "fetch" ]]; then
+  if report_state > /dev/null; then
+    report_state
+    exit 0
+  fi
+  readonly WORK="$(mktemp -d)"
+  trap 'rm -rf -- "${WORK}"' EXIT
+  echo "Downloading ${TARBALL} ..."
+  # The artifact is named for the clang prebuilt it was derived from, so a
+  # toolchain roll gets a 404 here rather than a runtime built against the
+  # wrong archives.
+  for f in "${TARBALL}" "${TARBALL}.sha1sum"; do
+    if ! curl -fsSL --output "${WORK}/${f}" "${SERVER_URL}/${f}"; then
+      echo >&2 "!! ${SERVER_URL}/${f} is not there."
+      echo >&2 "   Either the runtime has not been published for clang" \
+               "${CLANG_VERSION},"
+      echo >&2 "   or this host cannot reach the component server. Build it" \
+               "here with:"
+      echo >&2 "       fx asan-runtime --relink"
+      exit 1
+    fi
+  done
+  (cd "${WORK}" && sha1sum -c "${TARBALL}.sha1sum")
+  tar xf "${WORK}/${TARBALL}" -C "${WORK}"
+  install_from "${WORK}/libclang_rt.asan-aarch64.so"
+  exit 0
+fi
+
+##############################################################################
+# --relink
+#
+# Rebuild the runtime from its own static archives.  Every strong exported
+# function is renamed __real_<name> and replaced by a thunk that saves and
+# restores x18 around a call to the real body; two local shims permute the
+# register order for the two syscalls whose ABI moved.
+##############################################################################
+if [[ -z "${ZIRCON_BUILD_DIR}" ]]; then
+  echo >&2 "!! no build configuration -- run \`fx set\` before --relink."
+  exit 1
+fi
+readonly SYSROOT="${ZIRCON_BUILD_DIR}/sysroot"
+if [[ ! -d "${SYSROOT}" ]]; then
+  echo >&2 "!! no sysroot at ${SYSROOT} --"
+  echo >&2 "   build zircon first with \`fx build-zircon\`."
+  exit 1
+fi
+readonly NM="${CLANG_DIR}/bin/llvm-nm"
+readonly CLANG="${CLANG_DIR}/bin/clang"
+# clang 7's llvm-objcopy has no --redefine-syms at all; GNU objcopy does.
+readonly OBJCOPY="${LINARO_AARCH64_CROSS_COMPILE}objcopy"
+if [[ ! -x "${OBJCOPY}" ]]; then
+  echo >&2 "!! no ${OBJCOPY} -- run \`fx download-prebuilts\` first."
+  exit 1
+fi
+
+keep_original
+readonly W="$(mktemp -d)"
+trap 'rm -rf -- "${W}"' EXIT
+
+# 1. The runtime's own dynamic symbols.  clang 7's llvm-readelf knows only
+#    -dyn-symbols, which prints the .gnu.hash view and omits UND entries, so
+#    use llvm-nm -D for both halves.
+"${NM}" -D --defined-only "${ORIG}" > "${W}/defined.nm"
+"${NM}" -D --undefined-only "${ORIG}" > "${W}/undefined.nm"
+awk '{ print $3 }' "${W}/defined.nm" | sort -u > "${W}/exported.names"
+# Strong (T) only.  Thunking a weak symbol would make it strong and break the
+# user-override contract of __asan_default_options and its kind.
+awk '$2 == "T" { print $3 }' "${W}/defined.nm" | sort -u > "${W}/exported.funcs"
+echo "exported symbols: $(wc -l < "${W}/exported.names")," \
+     "of which strong functions: $(wc -l < "${W}/exported.funcs")"
+
+# 2. Functions actually defined in the two archives: thunk the intersection.
+cp "${RT_DIR}/libclang_rt.asan-aarch64.a" "${W}/asan-real.a"
+cp "${RT_DIR}/libclang_rt.asan_cxx-aarch64.a" "${W}/asan_cxx-real.a"
+chmod u+w "${W}/asan-real.a" "${W}/asan_cxx-real.a"
+"${NM}" --defined-only --extern-only "${W}/asan-real.a" "${W}/asan_cxx-real.a" \
+  2>/dev/null | awk '$2 == "T" { print $3 }' | sort -u > "${W}/archive.funcs"
+comm -12 "${W}/exported.funcs" "${W}/archive.funcs" > "${W}/thunk.names"
+echo "thunked functions: $(wc -l < "${W}/thunk.names")"
+
+# 3. Rename the real bodies.
+awk '{ print $1 " __real_" $1 }' "${W}/thunk.names" > "${W}/redefine.txt"
+"${OBJCOPY}" --redefine-syms="${W}/redefine.txt" "${W}/asan-real.a"
+"${OBJCOPY}" --redefine-syms="${W}/redefine.txt" "${W}/asan_cxx-real.a"
+
+# 4. One x18-preserving thunk per name.  This runtime has no variadic entry
+#    point, so a plain call forward is safe: x0-x7 and the stack arguments are
+#    passed through untouched.
+{
+  echo '	.text'
+  while read -r n; do
+    printf '	.globl	%s\n	.type	%s,%%function\n%s:\n' "${n}" "${n}" "${n}"
+    printf '	stp	x29, x30, [sp, #-32]!\n	mov	x29, sp\n	str	x18, [sp, #16]\n'
+    printf '	bl	__real_%s\n' "${n}"
+    printf '	ldr	x18, [sp, #16]\n	ldp	x29, x30, [sp], #32\n	ret\n'
+    printf '	.size	%s, .-%s\n\n' "${n}" "${n}"
+  done < "${W}/thunk.names"
+} > "${W}/thunks.S"
+"${CLANG}" --target=aarch64-fuchsia -c "${W}/thunks.S" -o "${W}/thunks.o"
+
+# 5. The vmar ABI shims.  The version script below keeps them local, so they
+#    rewrite the argument order for this runtime only.
+cat > "${W}/abishim.c" <<'EOF'
+typedef int zx_status_t;
+typedef unsigned int zx_handle_t;
+
+// nebula's real entry points, from libzircon.so: map flags SECOND.
+extern zx_status_t zx_vmar_map(zx_handle_t vmar, unsigned int map_flags,
+                               unsigned long vmar_offset, zx_handle_t vmo,
+                               unsigned long long vmo_offset, unsigned long len,
+                               unsigned long* mapped_addr);
+extern zx_status_t zx_vmar_allocate(zx_handle_t parent, unsigned int map_flags,
+                                    unsigned long offset, unsigned long size,
+                                    zx_handle_t* child_vmar,
+                                    unsigned long* child_addr);
+
+// What the runtime calls: map flags LAST.
+zx_status_t _zx_vmar_map(zx_handle_t vmar, unsigned long vmar_offset,
+                         zx_handle_t vmo, unsigned long long vmo_offset,
+                         unsigned long len, unsigned int map_flags,
+                         unsigned long* mapped_addr) {
+    return zx_vmar_map(vmar, map_flags, vmar_offset, vmo, vmo_offset, len,
+                       mapped_addr);
+}
+
+zx_status_t _zx_vmar_allocate(zx_handle_t parent, unsigned long offset,
+                              unsigned long size, unsigned int map_flags,
+                              zx_handle_t* child_vmar,
+                              unsigned long* child_addr) {
+    return zx_vmar_allocate(parent, map_flags, offset, size, child_vmar,
+                            child_addr);
+}
+EOF
+"${CLANG}" --target=aarch64-fuchsia --sysroot="${SYSROOT}" -O2 -fPIC \
+  -c "${W}/abishim.c" -o "${W}/abishim.o"
+
+# 6. Export exactly what the original exported, and nothing else.
+{
+  echo '{'
+  echo '  global:'
+  sed 's/^/    /; s/$/;/' "${W}/exported.names"
+  echo '  local: *;'
+  echo '};'
+} > "${W}/exports.ver"
+
+# 7. Link.  The sysroot ships only lib*.so.abi link stubs, so -lc/-lzircon do
+#    not resolve; name the four original DT_NEEDEDs by path.  Omitting
+#    libclang_rt.builtins breaks the link.
+"${CLANG}" --target=aarch64-fuchsia --sysroot="${SYSROOT}" -shared -nostdlib \
+  -fuse-ld=lld \
+  -Wl,-soname,libclang_rt.asan-aarch64.so \
+  -Wl,--version-script="${W}/exports.ver" \
+  -Wl,--whole-archive "${W}/asan-real.a" "${W}/asan_cxx-real.a" \
+  -Wl,--no-whole-archive \
+  "${W}/thunks.o" "${W}/abishim.o" \
+  "${RT_DIR}/libclang_rt.builtins-aarch64.a" \
+  "${ASAN_LIB_DIR}/libc++abi.so.1" \
+  "${SYSROOT}/lib/libc.so.abi" \
+  "${SYSROOT}/lib/libzircon.so.abi" \
+  "${ASAN_LIB_DIR}/libunwind.so.1" \
+  -o "${W}/libclang_rt.asan-aarch64.so"
+
+# 8. Acceptance: the replacement has to present the same interface as the
+#    original, or something links against it and finds a different library.
+have_def="$("${NM}" -D --defined-only "${W}/libclang_rt.asan-aarch64.so" \
+  | awk '{ print $3 }' | sort -u | wc -l)"
+have_und="$("${NM}" -D --undefined-only "${W}/libclang_rt.asan-aarch64.so" \
+  | awk '{ print $NF }' | sort -u | wc -l)"
+want_def="$(wc -l < "${W}/exported.names")"
+want_und="$(awk '{ print $NF }' "${W}/undefined.nm" | sort -u | wc -l)"
+echo "defined: ${have_def} (original ${want_def})," \
+     "undefined: ${have_und} (original ${want_und})"
+if [[ "${have_def}" != "${want_def}" ]]; then
+  echo >&2 "!! exported symbol count differs; not installing."
+  exit 1
+fi
+
+install_from "${W}/libclang_rt.asan-aarch64.so"
+
+# Leave the artifact ready to publish.  It is named for the clang prebuilt it
+# was derived from, which is what --fetch asks the server for.
+readonly PUBDIR="${FUCHSIA_DIR}/out/asan-runtime"
+mkdir -p "${PUBDIR}"
+tar czf "${PUBDIR}/${TARBALL}" -C "${W}" libclang_rt.asan-aarch64.so
+(cd "${PUBDIR}" && sha1sum "${TARBALL}" > "${TARBALL}.sha1sum")
+echo
+echo "publishable artifact:"
+echo "    ${PUBDIR}/${TARBALL}"
+echo "    ${PUBDIR}/${TARBALL}.sha1sum"
+echo "upload both to ${SERVER_URL}/ to make \`fx asan-runtime\` work for"
+echo "everyone else on this clang prebuilt."

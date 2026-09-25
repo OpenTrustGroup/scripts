@@ -118,6 +118,19 @@ download-tool "optee" "arm64" "tar.xz" "OPTEE_HOME"
 echo "Downloading zircon prebuilt..."
 cd ${FUCHSIA_DIR}/zircon && ./scripts/download-toolchain
 
+# Replace the clang prebuilt's AArch64 ASan runtime, which cannot run on this
+# kernel as the vendor ships it. download-toolchain rewrites the whole clang
+# directory whenever the pinned version moves, so this has to come after it and
+# has to run again every time it does.
+#
+# Not fatal: the runtime is published separately from the toolchain, so a clang
+# roll reaches this tree before the matching runtime does, and nothing but an
+# ASan build needs it.
+echo "Installing the ASan runtime..."
+"${FUCHSIA_DIR}/scripts/fx" asan-runtime || \
+  echo "warning: no ASan runtime installed;" \
+       "\`fx asan-runtime --relink\` builds one."
+
 # Update buildtools
 echo "Updating buildtools..."
 cd ${FUCHSIA_DIR}/buildtools && ./update.sh
