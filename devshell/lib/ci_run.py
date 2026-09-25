@@ -1092,7 +1092,15 @@ class SerialQemuBackend:
         # wider than the terminal by redrawing it on every keystroke, so
         # each extra character costs another full redraw on the wire.
         marker = "__CI_DONE_{}__".format(uuid.uuid4().hex[:8])
-        marker_re = re.compile(re.escape(marker).encode("utf-8") + rb"(\d+)")
+        # The lookahead is what makes the status whole. Bytes arrive as the
+        # wire delivers them, and the predicate below runs on every read, so
+        # without it a status of 77 that has only got as far as "7" matches and
+        # is read as 7. That went unnoticed while every test's contract was
+        # zero-or-not; a test that names the status it expects needs all the
+        # digits. \D rather than [\r\n] so a console that ends the line some
+        # other way still terminates the number.
+        marker_re = re.compile(
+            re.escape(marker).encode("utf-8") + rb"(\d+)(?=\D)")
         match_holder = [None]
 
         def saw_marker():
