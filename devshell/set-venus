@@ -40,6 +40,8 @@
 ##                         a shorthand for setting the `select_variant` GN
 ##                         build argument using a standard set of values.
 ##                         Multiple --variant arguments can be used.
+##                         venus-ci instruments the two ASan probes when this
+##                         is not given; passing it replaces that selection.
 ##   --args                Additional argument to pass to gn. If the --args
 ##                         argument is given multiple times, all the specified
 ##                         arguments are passed to gn.
@@ -324,8 +326,21 @@ function main {
   done
   gn_args+="]"
 
+  # The ASan probes are positive controls, and uninstrumented they exit 77 --
+  # which the manifest maps to a skip, so all six sit in venus_all asserting
+  # nothing.  venus-ci is the CI-only project, so select them there by default
+  # and let the gate mean something.  --variant still wins, so a build that
+  # wants a different selection is unaffected.
+  #
+  # This appends to gn_args rather than setting ${variant}, on purpose:
+  # fx-config-write has no local of that name, so a value assigned here would
+  # reach FUCHSIA_VARIANT, and full-build turns a FUCHSIA_VARIANT matching
+  # "asan" into -A for build-zircon -- which sets ASAN_ULIB=false and drops
+  # the ASan userland this needs.  See docs/otgos/asan.md.
   if [[ -n "${variant}" ]]; then
     gn_args+=" select_variant=[${variant}]"
+  elif [[ "${zircon_project}" == "venus-ci" ]]; then
+    gn_args+=" select_variant=[\"asan/asan_smoke\",\"asan/asan_smoke_rs\"]"
   fi
 
   # Using a subshell with -x prints out the gn command precisely with shell
