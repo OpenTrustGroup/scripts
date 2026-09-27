@@ -66,6 +66,10 @@ declare QEMU_VIRTIO_PCI_FLAGS=""
 declare QEMU_DISK_FLAGS=""
 declare QEMU_SCSI_IMAGE=""
 declare QEMU_LITTLEFS_IMAGE=""
+declare QEMU_DATA_DISK="false"
+declare QEMU_DATA_DISK_SIZE="256M"
+declare QEMU_DATA_DISK_IMAGE=""
+declare QEMU_DATA_DISK_DIR=""
 declare QEMU_HEE_PORT="54320"
 declare QEMU_TEE_PORT="54321"
 declare QEMU_REE_PORT="54322"
@@ -156,6 +160,10 @@ usage() {
   printf '                loopcount: optional, specific loopcount of cmd.\n'
   printf '                run hee/ree cmd on QEMU with optional timeout. ex. -r "ree:ls -all:10"\n'
   printf '  -d            dump QEMU HEE/REE/TEE logs on errors (ONLY works with -c)\n'
+  printf '  -D            attach a blank '${QEMU_DATA_DISK_SIZE}' disk for HEE /data. devmgr\n'
+  printf '                formats it as fxfs on boot and mounts it at /data. The\n'
+  printf '                image is temporary and is discarded on exit, so /data\n'
+  printf '                starts empty on every run.\n'
   printf '  -e            tee only. (running with 2 systems (tee and ree)\n'
   printf '  -H            headless: do not spawn serial terminals and do not\n'
   printf '                freeze the CPU at startup. The caller is expected to\n'
@@ -180,7 +188,7 @@ usage() {
   printf '  -u            booting Android system (if A-HYP mode, SOS will be Android)\n'
 }
 
-while getopts "ac:C:deg:Hi:j:l:m:no:p:q:rs:tT2:9xyzu" opt; do
+while getopts "ac:C:dDeg:Hi:j:l:m:no:p:q:rs:tT2:9xyzu" opt; do
   case "${opt}" in
     a)
       CMDLINE+="aslr.disable=true "
@@ -195,6 +203,9 @@ while getopts "ac:C:deg:Hi:j:l:m:no:p:q:rs:tT2:9xyzu" opt; do
       ;;
     d)
       DUMP_LOGS_ON_ERROR="true"
+      ;;
+    D)
+      QEMU_DATA_DISK="true"
       ;;
     e)
       QEMU_TEE_SYSTEM_MODE="1"
@@ -399,6 +410,22 @@ launch_qemu() {
     if [[ "${QEMU_LITTLEFS_IMAGE}" != "" ]]; then
       QEMU_DISK_FLAGS+="-drive file=${QEMU_LITTLEFS_IMAGE},if=none,id=mydisk -device ich9-ahci,id=ahci -device ide-hd,drive=mydisk,bus=ahci.0 "
     fi
+    # A blank disk for /data. There is no host-side fxfs mkfs -- the formatter
+    # is the target binary at /boot/bin/fxfs -- so the disk ships empty and
+    # devmgr formats it on first sight, which the command line below asks it
+    # to do. qcow2 keeps the backing file sparse, so a 256M /data costs a few
+    # hundred KiB until something is written to it, and the image lives in a
+    # temporary directory so each run starts from an empty /data rather than
+    # inheriting the last run's dumps.
+    if [[ "${QEMU_DATA_DISK}" == "true" ]]; then
+      QEMU_DATA_DISK_DIR="$(mktemp -d)"
+      QEMU_DATA_DISK_IMAGE="${QEMU_DATA_DISK_DIR}/data.qcow2"
+      "${qemu_dir}/qemu-img" create -q -f qcow2 \
+        "${QEMU_DATA_DISK_IMAGE}" "${QEMU_DATA_DISK_SIZE}"
+      QEMU_DISK_FLAGS+="-drive file=${QEMU_DATA_DISK_IMAGE},if=none,id=datadisk,format=qcow2 "
+      QEMU_DISK_FLAGS+="-device ich9-ahci,id=dataahci -device ide-hd,drive=datadisk,bus=dataahci.0 "
+      CMDLINE+="zircon.system.format-data-disk=true "
+    fi
 
     if [[ "${BOOT_ANDROID}" == "true" ]]; then
       if [[ ! -e "${AOSP_PREBUILTS}" ]]; then
@@ -532,6 +559,10 @@ fi
 trap cleanup INT ERR EXIT
 cleanup() {
   ERRNO=$?
+  if [[ -n "${QEMU_DATA_DISK_DIR}" ]] && [[ -d "${QEMU_DATA_DISK_DIR}" ]]; then
+    rm -f "${QEMU_DATA_DISK_IMAGE}"
+    rmdir "${QEMU_DATA_DISK_DIR}" &> /dev/null || :
+  fi
   if [[ -n "$(ifconfig -a | grep qemu-)" ]]; then
     for IFNAME in "${QEMU_VIRTIO_NET_INTERFACES[@]}"; do
       sudo tunctl -d "${IFNAME}" &> /dev/null
