@@ -14,7 +14,7 @@
     },
     "venus-serial": {
       "type": "venus_serial",
-      "description": "Boots venus through fx run-venus -H -z -9 -s 8 -2 512 and runs commands on the HEE serial console.",
+      "description": "Boots venus through fx run-venus -H -z -9 -s 8 -2 512 -D and runs commands on the HEE serial console. -D attaches a blank disk that devmgr formats as fxfs and mounts at /data, which is where the crash analyzer writes minidumps; it is temporary, so /data starts empty on every run.",
       "run_args": [
         "-H",
         "-z",
@@ -22,7 +22,8 @@
         "-s",
         "8",
         "-2",
-        "512"
+        "512",
+        "-D"
       ],
       "ports": {
         "hee": 54320,
