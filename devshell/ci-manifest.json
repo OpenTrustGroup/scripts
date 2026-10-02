@@ -94,9 +94,8 @@
         "target.rust.zenoh_util",
         "target.serial.true",
         "target.vmm.virtio_integration",
-        "target.zircon.pager",
-        "target.zircon.runtests.core_smoke",
-        "target.zircon.stream",
+        "target.zircon.core",
+        "target.zircon.debugger",
         "zircon.kernel.all"
       ],
       "shards": {
@@ -705,57 +704,37 @@
       ]
     },
     {
-      "id": "target.zircon.runtests.core_smoke",
-      "name": "Zircon core test smoke",
-      "description": "Runs three cheap core tests so a regression in runtests itself, or in the /system/test/core install, is caught apart from the pager and stream tests.",
+      "id": "target.zircon.core",
+      "name": "Zircon core tests",
+      "description": "Runs every test binary installed in /system/test/core, 25 of them as of this change. Among them are the threads test, which covers suspend and resume, the suspend token and its refcounting, and register access on a suspended thread; the pager test, which the venus-ci kernel alone installs because only it is built with WITH_USER_PAGER; and the stream test, gated the same way on WITH_VMO_STREAMS. Running the directory rather than a few named binaries costs about seven extra seconds inside a venus_all run, 17.8 against the 11.0 the named entries spent between them, and raises the gate from six of the twenty-five to all of them. A failure names the binary on its own PASSED/FAILED line in the stdout log.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
         "serial",
         "zircon-core"
       ],
-      "timeout_seconds": 180,
+      "timeout_seconds": 600,
       "command": [
         "runtests",
-        "-t",
-        "event-pair-test,fifo-test,handle-wait-test",
         "/system/test/core"
       ]
     },
     {
-      "id": "target.zircon.pager",
-      "name": "Kernel user pager core test",
-      "description": "Runs the core pager test: pager creation and detach, supply and read faults, commit, decommit and eviction, and the pager-backed VMO clone paths. Only the venus-ci project builds the kernel with WITH_USER_PAGER, so only there is the binary installed.",
+      "id": "target.zircon.debugger",
+      "name": "Debugger exception port test",
+      "description": "Runs the debugger test: exception port binding, the debug-exception flow over a suspended inferior, register read and write, and suspend across a channel_call. It covers the same suspend paths as the threads test from the exception-port side.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
         "serial",
         "zircon-core"
       ],
-      "timeout_seconds": 180,
+      "timeout_seconds": 300,
       "command": [
         "runtests",
         "-t",
-        "pager-test",
-        "/system/test/core"
-      ]
-    },
-    {
-      "id": "target.zircon.stream",
-      "name": "VMO stream core test",
-      "description": "Runs the core stream test: zx_stream_create and the readv, writev and seek surface over a VMO. Gated the same way as the pager test, on WITH_VMO_STREAMS.",
-      "backend": "venus-serial",
-      "environment": "guest",
-      "shard_tags": [
-        "serial",
-        "zircon-core"
-      ],
-      "timeout_seconds": 180,
-      "command": [
-        "runtests",
-        "-t",
-        "stream-test",
-        "/system/test/core"
+        "debugger-test",
+        "/system/test/sys"
       ]
     },
     {
