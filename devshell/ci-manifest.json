@@ -43,7 +43,9 @@
       "members": [
         "ci.selftest.python",
         "ci.selftest.discovery",
-        "ci.selftest.coverage_decode"
+        "ci.selftest.coverage_decode",
+        "host.abi.zx_syscalls",
+        "host.abi.zx_syscalls_selftest"
       ]
     },
     "venus_all": {
@@ -52,6 +54,8 @@
         "ci.selftest.coverage_decode",
         "ci.selftest.discovery",
         "ci.selftest.python",
+        "host.abi.zx_syscalls",
+        "host.abi.zx_syscalls_selftest",
         "target.asan.c.bounds",
         "target.asan.c.heap",
         "target.asan.c.stack",
@@ -159,6 +163,24 @@
       "command": [
         "python3",
         "scripts/devshell/tests/coverage_decode_test.py"
+      ]
+    },
+    {
+      "id": "host.abi.zx_syscalls",
+      "name": "Rust zx_* syscall ABI gate",
+      "description": "Fails when a zx_* syscall imported by the prebuilt Rust rlibs, or declared in the Rust sources, does not match this kernel's syscalls.abigen and is not recorded in devshell/zx_abi_table.json. A mismatched call makes the kernel store through a stale register, a corruption ASan cannot see.",
+      "command": [
+        "python3",
+        "scripts/devshell/lib/zx_abi_check.py"
+      ]
+    },
+    {
+      "id": "host.abi.zx_syscalls_selftest",
+      "name": "Rust zx_* syscall ABI gate self-test",
+      "description": "Unit tests for zx_abi_check.py on fixtures: abigen and Rust declaration parsing, argument-shape comparison, rlib symbol reading, and the allowlist and wrap-binding rules.",
+      "command": [
+        "python3",
+        "scripts/devshell/tests/zx_abi_check_test.py"
       ]
     },
     {

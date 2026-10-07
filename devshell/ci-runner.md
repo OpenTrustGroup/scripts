@@ -22,8 +22,9 @@ suite inventory is:
 
 * `host_smoke`: host-only runner self-tests, including `ci.selftest.discovery`
   which validates target-test discovery and `--check-discovered-tests`
-  preflight.
-* `venus_all`: aggregate suite with `host` and `serial` shards.
+  preflight, and the `host.abi.zx_syscalls` gate described below.
+* `venus_all`: aggregate suite with `host` and `serial` shards. The `host` shard
+  includes the `host.abi.zx_syscalls` gate and its self-test.
 * `asan_probe`: AddressSanitizer positive controls, deliberately outside
   `venus_all`. The runner has no expect-failure mode, so the stack and heap
   probes report `failed` when they succeed in catching their error; the suite
@@ -78,6 +79,31 @@ connection.
 The `qemu_ssh`, `qemu_serial`, and `qemu_userboot` backends are carried over from
 the upstream runner unchanged. nebula's manifest does not use them, and their
 default image-manifest paths are still garnet-x64 shaped.
+
+`host.abi.zx_syscalls` runs `lib/zx_abi_check.py`, which checks Rust calls into
+the kernel against `zircon/system/public/zircon/syscalls.abigen`. Modern Rust,
+both the prebuilt std and vendored crates, spells some syscalls differently from
+this 2018 kernel under the same symbol name. A call with too few arguments makes
+the kernel store through a stale register: memory corruption that ASan cannot
+see and no compiler reports. The gate fails when either of these disagrees with
+the kernel without an entry in `zx_abi_table.json` saying how it is handled:
+
+* a `zx_*` symbol imported by the prebuilt modern Rust rlibs. This is what a
+  toolchain roll changes.
+* a body-less `zx_*` declaration in the garnet or rust-crates sources. This is
+  what a new or updated crate changes.
+
+Disagreeing means a different arity, a pointer where the kernel takes an integer
+or the reverse, a 32-bit argument where the kernel reads 64 bits (the upper half
+of that register is undefined, so a lone u32 length fails), or integer widths
+that differ at two or more positions, which is how a reordered argument list
+looks. To fix a failure, compare the call with `syscalls.abigen`. Shim it with
+`-Wl,--wrap` and a `__wrap_` function in `std_runtime.rs`, as `zx_futex_wait`
+and `zx_cprng_draw` are, or fix the declaration. A caller that already uses this
+kernel's signature must bind to the vDSO's `_zx_*` alias when the bare name is
+wrapped. Only allowlist a declaration that no built binary calls, and give the
+reason. `--verbose` lists every recorded exception. See
+`docs/otgos/hunting-corruption.md` for why this exists.
 
 The supported parsers are:
 
