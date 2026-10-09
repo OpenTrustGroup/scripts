@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+"""Unit tests for zx_abi_layout_check.py, on fixtures rather than the real tree."""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+import zx_abi_layout_check as z  # noqa: E402  (path is configured above)
+
+# Trimmed from clang-modern's -fdump-record-layouts output for the 2018 headers.
+DUMP = """
+*** Dumping AST Record Layout
+         0 | struct zx_port_packet
+         0 |   uint64_t key
+         8 |   uint32_t type
+        12 |   int32_t status
+        16 |   union zx_port_packet::(anonymous at port.h:149:5)
+        16 |     zx_packet_user_t user
+        16 |       union zx_packet_user (anonymous at port.h:20:5)
+        16 |         uint64_t u64[4]
+        16 |     zx_packet_signal_t signal
+        16 |       zx_signals_t trigger
+        20 |       zx_signals_t observed
+           | [sizeof=48, dsize=48, align=8,
+           |  nvsize=48, nvalign=8]
+
+*** Dumping AST Record Layout
+         0 | zx_wait_item_t
+         0 |   zx_handle_t handle
+         4 |   zx_signals_t waitfor
+         8 |   zx_signals_t pending
+           | [sizeof=12, dsize=12, align=4,
+           |  nvsize=12, nvalign=4]
+"""
+
+
+class LayoutDumpTest(unittest.TestCase):
+
+    def test_nested_members_are_qualified(self):
+        size, align, fields = z.parse_layout_dump(DUMP)["zx_port_packet"]
+        self.assertEqual((size, align), (48, 8))
+        self.assertEqual(fields["type"], 8)
+        self.assertEqual(fields["signal"], 16)
+        self.assertEqual(fields["signal.observed"], 20)
+        self.assertEqual(fields["(anonymous)@16"], 16)
+        # A nested member never shadows a top-level one.
+        self.assertNotIn("observed", fields)
+
+    def test_anonymous_typedef_is_dumped_under_its_name(self):
+        self.assertEqual(z.parse_layout_dump(DUMP)["zx_wait_item_t"],
+                         (12, 4, {"handle": 0, "waitfor": 4, "pending": 8}))
+
+
+class StaticTest(unittest.TestCase):
+
+    def test_bytes_and_zeroinitializer(self):
+        ir = ('@K_A = constant [16 x i8] c"\\FE\\FF\\FF\\FF\\FF\\FF\\FF\\FF\\04\\00\\00\\00\\00\\00\\00\\00",'
+              ' align 8\n@K_B = constant [16 x i8] zeroinitializer, align 8\n'
+              '@K_C = constant [8 x i8] c"A\\00\\00\\00\\00\\00\\00\\00", align 8\n')
+        self.assertEqual(z.decode_static(ir, "K_A"), [2 ** 64 - 2, 4])
+        self.assertEqual(z.decode_static(ir, "K_B"), [0, 0])
+        self.assertEqual(z.decode_static(ir, "K_C"), [0x41])
+
+
+class ProbeErrorsTest(unittest.TestCase):
+
+    def diag(self, line, children=(), file_name="/tmp/probe_rt.rs", level="error"):
+        return json.dumps({"level": level, "children": [{"message": m} for m in children],
+                           "spans": [{"is_primary": True, "file_name": file_name,
+                                      "line_start": line}]})
+
+    def test_configured_out_is_told_apart_from_a_broken_line(self):
+        stderr = "\n".join([
+            self.diag(4, ["found an item that was configured out"]),
+            self.diag(5),
+            self.diag(6, level="warning"),
+            self.diag(7, file_name="/src/std_runtime.rs"),
+            "not json",
+        ])
+        # Two head lines: entry i sits on line i + 3.
+        self.assertEqual(z.probe_errors(stderr, "probe_rt.rs", 2), ({1, 2}, {1}))
+
+
+class RustItemsTest(unittest.TestCase):
+
+    TEXT = """pub const ZX_OK: zx_status_t = 0;
+const ZX_PRIVATE: u32 = 1;
+#[repr(C)]
+#[derive(Default)]
+pub struct zx_info_process_t {
+    pub return_code: i64,
+    pub start_time: i64,
+}
+pub struct zx_not_c {
+    pub a: u32,
+}
+"""
+
+    def test_public_items(self):
+        consts, structs = z.rust_items(self.TEXT)
+        self.assertEqual(consts, {"ZX_OK"})
+        self.assertEqual(structs["zx_info_process_t"], (["return_code", "start_time"], True))
+        self.assertEqual(structs["zx_not_c"], (["a"], False))
+
+    def test_private_items(self):
+        consts, _ = z.rust_items(self.TEXT, public=False)
+        self.assertEqual(consts, {"ZX_OK", "ZX_PRIVATE"})
+
+
+class CompareTest(unittest.TestCase):
+
+    C_VALUES = {"ZX_INFO_PROCESS": (3, 4), "ZX_INFO_VMO": (0x16, 4), "ZX_PAGE_SIZE": (4096, 8)}
+    C_LAYOUTS = {"zx_port_packet_t": (48, 8, {"key": 0, "type": 8, "status": 12,
+                                               "(anonymous)@16": 16}),
+                 "zx_info_handle_basic_t": (32, 8, {"koid": 0, "rights": 8, "type": 12,
+                                                    "related_koid": 16, "props": 24})}
+
+    def run_compare(self, values=None, layouts=None, structs=None, refs=None):
+        findings = []
+        z.compare("shim", values or {}, layouts or {}, structs or {}, self.C_VALUES,
+                  self.C_LAYOUTS, "arm64", findings, refs)
+        return [(f[0], f[3]) for f in findings]
+
+    def test_different_value_is_fatal(self):
+        self.assertEqual(self.run_compare({"ZX_INFO_PROCESS": (0x10000003, 4)}),
+                         [("fatal", "ZX_INFO_PROCESS")])
+
+    def test_missing_constant_with_a_twin_is_fatal(self):
+        self.assertEqual(self.run_compare({"ZX_INFO_SOCKET": (0x16, 4)}),
+                         [("fatal", "ZX_INFO_SOCKET")])
+
+    def test_twin_by_declared_type(self):
+        # The names share no prefix past ZX_THREAD_STATE, but one type.
+        c_values = {"ZX_THREAD_STATE_SINGLE_STEP": (1, 4)}
+        types = {"ZX_THREAD_STATE_FP_REGS": "zx_thread_state_topic_t",
+                 "ZX_THREAD_STATE_SINGLE_STEP": "zx_thread_state_topic_t"}
+        findings = []
+        z.compare("shim", {"ZX_THREAD_STATE_FP_REGS": (1, 4)}, {}, {}, c_values, {}, "arm64",
+                  findings, types=types)
+        self.assertEqual([(f[0], f[3]) for f in findings], [("fatal", "ZX_THREAD_STATE_FP_REGS")])
+        # A plain integer type is no family: only the name prefix counts.
+        findings = []
+        z.compare("shim", {"ZX_A_X": (1, 4)}, {}, {}, {"ZX_B_Y": (1, 4)}, {}, "arm64",
+                  findings, types={"ZX_A_X": "u32", "ZX_B_Y": "u32"})
+        self.assertEqual([(f[0], f[3]) for f in findings], [("medium", "ZX_A_X")])
+
+    def test_width_alone_is_not_a_mismatch(self):
+        self.assertEqual(self.run_compare({"ZX_PAGE_SIZE": (4096, 4)}), [])
+        self.assertEqual(self.run_compare({"ZX_INFO_PROCESS": (3, 8)}), [])
+
+    def test_bits_above_the_narrower_width_are_fatal(self):
+        self.assertEqual(self.run_compare({"ZX_INFO_PROCESS": (0x100000003, 8)}),
+                         [("fatal", "ZX_INFO_PROCESS")])
+
+    def test_renamed_fields_match(self):
+        layouts = {"zx_port_packet_t": (48, 8, {"key": 0, "packet_type": 8, "status": 12,
+                                                 "union": 16})}
+        structs = {"zx_port_packet_t": (["key", "packet_type", "status", "union"], True)}
+        self.assertEqual(self.run_compare(layouts=layouts, structs=structs), [])
+
+    def test_moved_field_is_fatal(self):
+        layouts = {"zx_port_packet_t": (48, 8, {"key": 0, "status": 8})}
+        structs = {"zx_port_packet_t": (["key", "status"], True)}
+        self.assertEqual(self.run_compare(layouts=layouts, structs=structs),
+                         [("fatal", "zx_port_packet_t")])
+
+    def test_padding_over_a_field_the_kernel_reads_is_high(self):
+        # zx_port_queue reads a packet, so its type would arrive as zero.
+        layouts = {"zx_port_packet_t": (48, 8, {"key": 0, "reserved": 8})}
+        structs = {"zx_port_packet_t": (["key", "reserved"], True)}
+        self.assertEqual(self.run_compare(layouts=layouts, structs=structs),
+                         [("high", "zx_port_packet_t")])
+
+    def test_padding_over_a_field_only_the_kernel_writes_is_not_a_mismatch(self):
+        layouts = {"zx_info_handle_basic_t": (32, 8, {"koid": 0, "reserved": 24})}
+        structs = {"zx_info_handle_basic_t": (["koid", "reserved"], True)}
+        self.assertEqual(self.run_compare(layouts=layouts, structs=structs), [])
+
+    def test_padding_where_c_has_no_field_is_not_a_mismatch(self):
+        layouts = {"zx_port_packet_t": (48, 8, {"key": 0, "padding1": 4, "type": 8,
+                                                "status": 12, "(anonymous)@16": 16})}
+        structs = {"zx_port_packet_t": (["key", "padding1", "type", "status",
+                                         "(anonymous)@16"], True)}
+        self.assertEqual(self.run_compare(layouts=layouts, structs=structs), [])
+
+    def test_padding_running_over_a_field_the_kernel_reads_is_high(self):
+        # The padding starts in a C hole but covers type and status.
+        layouts = {"zx_port_packet_t": (48, 8, {"key": 0, "padding1": 4,
+                                                "(anonymous)@16": 16})}
+        structs = {"zx_port_packet_t": (["key", "padding1", "(anonymous)@16"], True)}
+        self.assertEqual(self.run_compare(layouts=layouts, structs=structs),
+                         [("high", "zx_port_packet_t")])
+
+
+class ShimTypesTest(unittest.TestCase):
+
+    def test_types_from_multiconst_and_const(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, z.SHIM_DIR, "fuchsia_zircon_types", "src")
+            os.makedirs(d)
+            with open(os.path.join(d, "lib.rs"), "w") as f:
+                f.write("""multiconst!(zx_thread_state_topic_t, [
+    ZX_THREAD_STATE_GENERAL_REGS = 0;
+    // ZX_COMMENTED = 3;
+    ZX_THREAD_STATE_SINGLE_STEP  = 1;
+]);
+pub const ZX_PAGE_SIZE: u32 = 4096;
+""")
+            self.assertEqual(z.shim_const_types(tmp),
+                             {"ZX_THREAD_STATE_GENERAL_REGS": "zx_thread_state_topic_t",
+                              "ZX_THREAD_STATE_SINGLE_STEP": "zx_thread_state_topic_t",
+                              "ZX_PAGE_SIZE": "u32"})
+
+
+class AnonymousMemberTest(unittest.TestCase):
+
+    def test_slot_layout_from_the_probe(self):
+        fields = {"zx_irq_t": ["global_irq", "level_triggered"],
+                  "zx_pci_bar_union_struct": ["handle"]}
+        exprs = z.anonymous_member_exprs(fields)
+        self.assertEqual(exprs["zx_irq_t__off_level_triggered"],
+                         "__builtin_offsetof(zx_pci_init_arg_t, irqs[0].level_triggered)")
+        evaluated = {"zx_irq_t__base": 4100, "zx_irq_t__size0": 8,
+                     "zx_irq_t__off_global_irq": 4100, "zx_irq_t__off_level_triggered": 4104,
+                     "zx_irq_t__align_global_irq": 4, "zx_irq_t__align_level_triggered": 1,
+                     # A union slot is as large as its largest member.
+                     "zx_pci_bar_union_struct__base": 16,
+                     "zx_pci_bar_union_struct__size0": 8, "zx_pci_bar_union_struct__size1": 4,
+                     "zx_pci_bar_union_struct__off_handle": 16,
+                     "zx_pci_bar_union_struct__align_handle": 4}
+        self.assertEqual(z.anonymous_member_layouts(fields, evaluated),
+                         {"zx_irq_t": (8, 4, {"global_irq": 0, "level_triggered": 4}),
+                          "zx_pci_bar_union_struct": (8, 4, {"handle": 0})})
+
+
+class AnnotationTest(unittest.TestCase):
+
+    SYS = """// zx-abi: kernel name ZX_OBJ_TYPE_EVENT_PAIR
+pub const ZX_OBJ_TYPE_EVENTPAIR: zx_obj_type_t = 16;
+// zx-abi: translated by fuchsia_zircon::Vmo::op_range
+pub const ZX_VMO_OP_ZERO: u32 = 0;
+// zx-abi: translated by fuchsia_zircon::Vmo::op_range
+#[repr(C)]
+pub struct zx_unused_t {
+    pub a: u32,
+}
+pub const ZX_PLAIN: u32 = 3;
+// zx-abi: translated by fuchsia_zircon::Vmo::op_raw
+pub const ZX_VMO_OP_RAW: u32 = 9;
+"""
+    SHIM = """pub struct VmoOp(u32);
+impl VmoOp {
+    pub const ZERO: VmoOp = VmoOp(sys::ZX_VMO_OP_ZERO);
+}
+impl Vmo {
+    pub fn op_range(&self, op: VmoOp) {
+        if op == VmoOp::ZERO {
+            return;
+        }
+    }
+    pub fn op_raw(&self) {
+        unsafe { sys::zx_vmo_op_range(self.raw_handle(), sys::ZX_VMO_OP_RAW, 0, 0) };
+    }
+}
+"""
+
+    def tree(self, tmp):
+        for crate, text in (("fuchsia_zircon_sys", self.SYS), ("fuchsia_zircon", self.SHIM)):
+            d = os.path.join(tmp, z.SHIM_DIR, crate, "src")
+            os.makedirs(d)
+            with open(os.path.join(d, "lib.rs"), "w") as f:
+                f.write(text)
+
+    def test_annotations_attach_through_attributes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.tree(tmp)
+            notes = z.shim_annotations(tmp)
+        self.assertEqual(notes["ZX_OBJ_TYPE_EVENTPAIR"],
+                         [("kernel name", "ZX_OBJ_TYPE_EVENT_PAIR")])
+        self.assertEqual(notes["zx_unused_t"],
+                         [("translated by", "fuchsia_zircon::Vmo::op_range")])
+        self.assertNotIn("ZX_PLAIN", notes)
+
+    def test_kernel_name_must_exist_with_the_same_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.tree(tmp)
+            notes = z.shim_annotations(tmp)
+            self.assertIsNone(z.annotated(notes, tmp, "ZX_OBJ_TYPE_EVENTPAIR", 16,
+                                          {"ZX_OBJ_TYPE_EVENT_PAIR": (16, 4)}))
+            self.assertIn("define as 0x11", z.annotated(
+                notes, tmp, "ZX_OBJ_TYPE_EVENTPAIR", 16, {"ZX_OBJ_TYPE_EVENT_PAIR": (17, 4)}))
+            self.assertIn("do not define", z.annotated(notes, tmp, "ZX_OBJ_TYPE_EVENTPAIR", 16, {}))
+
+    def test_kernel_name_must_not_be_another_shim_member_of_the_family(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.tree(tmp)
+            notes = z.shim_annotations(tmp)
+            c_values = {"ZX_OBJ_TYPE_EVENT_PAIR": (16, 4)}
+            # The kernel's spelling of the same meaning: the shim lacks it.
+            types = {"ZX_OBJ_TYPE_EVENTPAIR": "zx_obj_type_t"}
+            self.assertIsNone(z.annotated(notes, tmp, "ZX_OBJ_TYPE_EVENTPAIR", 16, c_values,
+                                          types))
+            # A member the shim also defines is another meaning with the value.
+            types["ZX_OBJ_TYPE_EVENT_PAIR"] = "zx_obj_type_t"
+            self.assertIn("defines separately in the same family", z.annotated(
+                notes, tmp, "ZX_OBJ_TYPE_EVENTPAIR", 16, c_values, types))
+
+    def test_translator_must_use_the_item_or_its_typed_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.tree(tmp)
+            notes = z.shim_annotations(tmp)
+            # op_range uses ZX_VMO_OP_ZERO through VmoOp::ZERO.
+            self.assertIsNone(z.annotated(notes, tmp, "ZX_VMO_OP_ZERO", 0, {}))
+            # It never mentions zx_unused_t.
+            self.assertIn("not a shim function that translates it",
+                          z.annotated(notes, tmp, "zx_unused_t", None, {}))
+            # op_raw passes ZX_VMO_OP_RAW straight to the syscall.
+            self.assertIn("not a shim function that translates it",
+                          z.annotated(notes, tmp, "ZX_VMO_OP_RAW", 9, {}))
+            self.assertIn("no zx-abi annotation", z.annotated(notes, tmp, "ZX_PLAIN", 3, {}))
+
+
+if __name__ == "__main__":
+    unittest.main()
