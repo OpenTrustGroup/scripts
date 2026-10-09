@@ -22,9 +22,10 @@ suite inventory is:
 
 * `host_smoke`: host-only runner self-tests, including `ci.selftest.discovery`
   which validates target-test discovery and `--check-discovered-tests`
-  preflight, and the `host.abi.zx_syscalls` gate described below.
+  preflight, and the self-tests of the `host.abi` gates described below.
 * `venus_all`: aggregate suite with `host` and `serial` shards. The `host` shard
-  includes the `host.abi.zx_syscalls` gate and its self-test.
+  includes the `host.abi.zx_ir` and `host.abi.zx_layout` gates and their
+  self-tests.
 * `asan_probe`: AddressSanitizer positive controls, deliberately outside
   `venus_all`. The runner has no expect-failure mode, so the stack and heap
   probes report `failed` when they succeed in catching their error; the suite
@@ -80,30 +81,49 @@ The `qemu_ssh`, `qemu_serial`, and `qemu_userboot` backends are carried over fro
 the upstream runner unchanged. nebula's manifest does not use them, and their
 default image-manifest paths are still garnet-x64 shaped.
 
-`host.abi.zx_syscalls` runs `lib/zx_abi_check.py`, which checks Rust calls into
-the kernel against `zircon/system/public/zircon/syscalls.abigen`. Modern Rust,
-both the prebuilt std and vendored crates, spells some syscalls differently from
-this 2018 kernel under the same symbol name. A call with too few arguments makes
-the kernel store through a stale register: memory corruption that ASan cannot
-see and no compiler reports. The gate fails when either of these disagrees with
-the kernel without an entry in `zx_abi_table.json` saying how it is handled:
+Two host gates check that the Rust code this build links agrees with this 2018
+kernel. Modern Rust, both the prebuilt std and vendored crates, spells some
+syscalls, structs and constants differently from this kernel under the same
+names. A call with too few arguments makes the kernel store through a stale
+register: memory corruption that ASan cannot see and no compiler reports. Both
+gates check `$FUCHSIA_BUILD_DIR`, else the build `.config` names, so run them
+after the build. Neither has an allowlist: every finding fails.
 
-* a `zx_*` symbol imported by the prebuilt modern Rust rlibs. This is what a
-  toolchain roll changes.
-* a body-less `zx_*` declaration in the garnet or rust-crates sources. This is
-  what a new or updated crate changes.
+`host.abi.zx_ir` runs `lib/zx_abi_ir_check.py`. It takes the kernel's
+signatures from this tree's `syscalls.abigen` (abigen writes the C prototypes
+and `clang-modern` lowers them to LLVM IR per target) and compares them, type by
+type, with the `declare` of every `zx_*` symbol a Rust object actually imports.
+That is read from the bitcode in the prebuilt sysroot and modern rlibs
+(`.llvmbc`), in 2018-toolchain rlibs (`.bc.z`), in the codegen units the build
+keeps in `<output>.abi` for every Rust binary and 2018 unit-test harness, and in
+the `<output>.bc` of every `std_runtime` object. A call to a symbol every Rust link wraps is compared with its `__wrap_`
+definition in `std_runtime.rs`, and the wrapper's `__real_` call with the
+kernel. It fails on any difference, on a binary or object with no bitcode, and
+on a prebuilt object without bitcode (compiler-rt's C) once a linked binary
+imports one of its symbols. To fix a failure, compare the call with
+`syscalls.abigen`: shim it with `-Wl,--wrap` and a `__wrap_` function, as
+`zx_futex_wait` and `zx_cprng_draw` are, or fix the declaration. A caller that
+already uses this kernel's signature binds to the vDSO's `_zx_*` alias when the
+bare name is wrapped.
 
-Disagreeing means a different arity, a pointer where the kernel takes an integer
-or the reverse, a 32-bit argument where the kernel reads 64 bits (the upper half
-of that register is undefined, so a lone u32 length fails), or integer widths
-that differ at two or more positions, which is how a reordered argument list
-looks. To fix a failure, compare the call with `syscalls.abigen`. Shim it with
-`-Wl,--wrap` and a `__wrap_` function in `std_runtime.rs`, as `zx_futex_wait`
-and `zx_cprng_draw` are, or fix the declaration. A caller that already uses this
-kernel's signature must bind to the vDSO's `_zx_*` alias when the bare name is
-wrapped. Only allowlist a declaration that no built binary calls, and give the
-reason. `--verbose` lists every recorded exception. See
-`docs/otgos/hunting-corruption.md` for why this exists.
+`host.abi.zx_layout` runs `lib/zx_abi_layout_check.py`. It evaluates every
+`ZX_*`/`FDIO_*` constant and struct layout in this tree's headers with
+`clang-modern`, and compares them with what Rust uses: the zircon shim crates
+(probed in statics against their rlibs), the prebuilt std's private Fuchsia
+definitions, and `std_runtime`, which translates `ZX_INFO_PROCESS` and
+implements the fdio spawn API for std and is checked on both sides. A different
+value, a moved field or a different size fails. A modern-only shim item fails
+too, whether or not anything uses it, unless a verified annotation at its
+definition accounts for it: `// zx-abi: kernel name ZX_...` when the kernel has
+the same value under another name that the shim does not also define, or
+`// zx-abi: translated by crate::Type::fn` when that shim function, which must
+exist, use the item and never pass it as a syscall argument, turns it into
+something the kernel understands. A name both shim crates define fails if the
+two definitions differ. Rust's `INT64_MAX`
+`ZX_TIME_INFINITE` is accepted because the kernel's waiting syscalls map it, a
+mapping the gate reads from `zircon/kernel/syscalls/priv.h`. `--verbose` also
+lists anything it could not evaluate.
+See `docs/otgos/hunting-corruption.md` for why these gates exist.
 
 The supported parsers are:
 

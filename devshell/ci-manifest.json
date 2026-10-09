@@ -44,8 +44,8 @@
         "ci.selftest.python",
         "ci.selftest.discovery",
         "ci.selftest.coverage_decode",
-        "host.abi.zx_syscalls",
-        "host.abi.zx_syscalls_selftest"
+        "host.abi.zx_ir_selftest",
+        "host.abi.zx_layout_selftest"
       ]
     },
     "venus_all": {
@@ -54,8 +54,10 @@
         "ci.selftest.coverage_decode",
         "ci.selftest.discovery",
         "ci.selftest.python",
-        "host.abi.zx_syscalls",
-        "host.abi.zx_syscalls_selftest",
+        "host.abi.zx_ir",
+        "host.abi.zx_layout",
+        "host.abi.zx_ir_selftest",
+        "host.abi.zx_layout_selftest",
         "target.asan.c.bounds",
         "target.asan.c.heap",
         "target.asan.c.stack",
@@ -166,21 +168,41 @@
       ]
     },
     {
-      "id": "host.abi.zx_syscalls",
-      "name": "Rust zx_* syscall ABI gate",
-      "description": "Fails when a zx_* syscall imported by the prebuilt Rust rlibs, or declared in the Rust sources, does not match this kernel's syscalls.abigen and is not recorded in devshell/zx_abi_table.json. A mismatched call makes the kernel store through a stale register, a corruption ASan cannot see.",
+      "id": "host.abi.zx_ir",
+      "name": "Rust zx_* call ABI gate",
+      "description": "Fails when any zx_* call the compiler emitted into a Rust object, binary or prebuilt rlib that this build links differs, argument by argument, from this kernel's syscalls.abigen, a wrapped call differs from its __wrap_ shim, or such an object has no bitcode to check. A mismatched call makes the kernel store through a stale register, a corruption ASan cannot see. Checks $FUCHSIA_BUILD_DIR.",
       "command": [
         "python3",
-        "scripts/devshell/lib/zx_abi_check.py"
+        "scripts/devshell/lib/zx_abi_ir_check.py"
+      ],
+      "timeout_seconds": 600
+    },
+    {
+      "id": "host.abi.zx_layout",
+      "name": "Rust zx struct and constant gate",
+      "description": "Fails when a struct layout or ZX_*/FDIO_* constant that the prebuilt std, std_runtime or code built against the zircon shim uses differs from this kernel's headers, or is modern-only without a verified zx-abi annotation. Checks $FUCHSIA_BUILD_DIR.",
+      "command": [
+        "python3",
+        "scripts/devshell/lib/zx_abi_layout_check.py"
+      ],
+      "timeout_seconds": 600
+    },
+    {
+      "id": "host.abi.zx_ir_selftest",
+      "name": "Rust zx_* call ABI gate self-test",
+      "description": "Unit tests for zx_abi_ir_check.py on fixtures: IR signature parsing, disagreement severities, bitcode containers, symbol tables and the live ninja graph.",
+      "command": [
+        "python3",
+        "scripts/devshell/tests/zx_abi_ir_check_test.py"
       ]
     },
     {
-      "id": "host.abi.zx_syscalls_selftest",
-      "name": "Rust zx_* syscall ABI gate self-test",
-      "description": "Unit tests for zx_abi_check.py on fixtures: abigen and Rust declaration parsing, argument-shape comparison, rlib symbol reading, and the allowlist and wrap-binding rules.",
+      "id": "host.abi.zx_layout_selftest",
+      "name": "Rust zx struct and constant gate self-test",
+      "description": "Unit tests for zx_abi_layout_check.py on fixtures: layout dumps, probe statics, Rust item parsing, comparison rules and zx-abi annotations.",
       "command": [
         "python3",
-        "scripts/devshell/tests/zx_abi_check_test.py"
+        "scripts/devshell/tests/zx_abi_layout_check_test.py"
       ]
     },
     {
