@@ -35,6 +35,20 @@ measures those members in place (ANONYMOUS_MEMBERS). A Rust item the probe
 cannot evaluate is reported as unchecked, unless a cfg this build does not
 enable removed it. With --report-only the exit status is 0; otherwise it is 1
 for any unchecked item and any finding.
+
+Structs are paired by name, so a struct is checked only if it comes from the
+shim. Two rules, applied to every source file rustc read for each modern crate
+the default build makes (from ninja's deps log), keep it that way, following
+upstream's layering. A zx_* runtime function from zircon/process.h is declared
+only in fuchsia_runtime, and every other zx_* symbol (a syscall, a vDSO
+helper) only in fuchsia_zircon_sys, except that a third-party crate under
+third_party/rust-crates may declare a syscall that takes no kernel struct;
+std_runtime, which the build compiles as an object, is not scanned. And a
+syscall that takes a kernel struct may be called, in any crate, only under a
+"// zx-abi: passes fuchsia_zircon_sys::<type>" annotation naming the shim
+struct the calling function passes, or "passes bytes" where a selector types
+the buffer.
+
 """
 
 import argparse
@@ -589,6 +603,288 @@ def shim_users(out_dir):
     return files
 
 
+# Syscall use. The struct comparison above pairs Rust and C by name and reads
+# only the shim, std and std_runtime, so a struct is checked only if it comes
+# from there. These rules make sure that it does.
+
+# Syscalls with a void* parameter whose type another argument chooses: a
+# get_info topic, a property, a thread or vcpu state kind, a policy, a log
+# record.
+SELECTOR_BUFFERS = {"object_get_info", "object_get_property", "object_set_property",
+                    "thread_read_state", "thread_write_state", "vcpu_read_state",
+                    "vcpu_write_state", "job_set_policy", "log_read", "log_write",
+                    "debuglog_read", "debuglog_write", "iommu_create",
+                    "pager_query_dirty_ranges"}
+# The one crate that may declare each kind of zx_* FFI, where upstream keeps
+# it: kernel syscalls in zx-sys, and the zircon/process.h runtime functions
+# (zx_take_startup_handle, zx_job_default and the like) in fuchsia-runtime.
+SYSCALL_DECLARER = "/shim/zircon/fuchsia_zircon_sys/"
+RUNTIME_DECLARER = "/shim/fuchsia_runtime/"
+# Third-party crates, vendored from crates.io or forked from it. They declare
+# their own externs, as upstream Fuchsia's copies do, and are not rewritten.
+VENDORED = "/third_party/rust-crates/"
+PASSES = re.compile(r"//\s*zx-abi:\s*passes\s+(\S+)")
+SHIM_PATHS = ("fuchsia_zircon_sys::", "fuchsia_zircon_types::")
+
+
+def struct_syscalls(header_text, c_layouts):
+    """{syscall: struct names} for the syscalls that take a kernel struct.
+
+    The names are the kernel structs its parameters point to, so the call
+    always passes one of them. An empty set means only a void* parameter whose
+    type another argument chooses, which may also be bytes.
+    """
+    names = {}
+    for m in re.finditer(r"extern \w+ zx_(\w+)\(\s*(.*?)\)\s*__\w+", header_text, re.S):
+        name, params = m.groups()
+        for p in params.split(","):
+            p = re.sub(r"ZX_SYSCALL_PARAM_ATTR\(\w+\)|\bconst\b", "", p).strip()
+            if "*" in p and p.split("*")[0].strip() in c_layouts:
+                names.setdefault(name, set()).add(p.split("*")[0].strip())
+        if name in SELECTOR_BUFFERS:
+            names.setdefault(name, set())
+    return names
+
+
+def runtime_functions(root):
+    """The zx_* functions zircon/process.h declares: the C runtime's."""
+    with open(os.path.join(root, PUBLIC_INCLUDE, "zircon", "process.h")) as f:
+        text = re.sub(r"/\*.*?\*/|//[^\n]*", "", f.read(), flags=re.S)
+    return set(re.findall(r"\b(_?zx_\w+)\s*\(", text))
+
+
+def built_crates(root, out_dir):
+    """(output, sources) of each live modern Rust crate the build made.
+
+    The sources are every file rustc read for the crate, from the dep-info
+    ninja keeps in its deps log, so a module gn does not list (a vendored
+    crate lists none) is still one. A crate with no deps record has an unknown
+    module set, and its sources are None.
+    """
+    crates, edge, graph, defaults = [], None, {}, []
+    for line in list(live_ninja_lines(out_dir)) + ["build end"]:
+        if line.startswith("default "):
+            defaults += line.split()[1:]
+        b = re.match(r"build (.*?)(?<!\$): \S+(.*)", line)
+        if b:
+            ins = [t for t in b.group(2).split() if t not in ("|", "||")]
+            for out in b.group(1).split():
+                if out != "|":
+                    graph[out] = ins
+        m = re.match(r"build (\S+?)(?: \|[^:]*)?: (rust_rlib|rust_bin) (\S+)", line)
+        if m or line.startswith("build "):
+            if edge and os.path.exists(os.path.join(out_dir, edge[0])):
+                crates.append(edge)
+            edge = (m.group(1), {m.group(3)}) if m else None
+        elif edge and line.startswith("  sources ="):
+            edge[1].update(line.split("=", 1)[1].split())
+    # A crate output an older build left behind, which the default targets
+    # no longer reach, is not part of this build. With no default statement
+    # ninja builds every output, so every crate counts.
+    crates = default_reachable(crates, graph, defaults)
+    deps = ninja_deps(root, out_dir, [output for output, _ in crates])
+    return [(output, sorted(sources | deps[output]) if output in deps else None)
+            for output, sources in crates]
+
+
+def default_reachable(crates, graph, defaults):
+    """The crates the default targets reach; an error if that is none of them."""
+    if not defaults:
+        return crates
+    missing = [d for d in defaults if d not in graph]
+    if missing:
+        raise SystemExit("error: the ninja default target %s is not in the build graph"
+                         % " ".join(missing))
+    reached, pending = set(), list(defaults)
+    while pending:
+        node = pending.pop()
+        if node not in reached:
+            reached.add(node)
+            pending += graph.get(node, [])
+    kept = [c for c in crates if c[0] in reached]
+    # Every crate cut off would mean a graph this walk misreads, and a scan
+    # of nothing that passes.
+    if crates and not kept:
+        raise SystemExit("error: none of the %d built Rust crates is reachable from the "
+                         "ninja default target %s" % (len(crates), " ".join(defaults)))
+    return kept
+
+
+def ninja_deps(root, out_dir, outputs):
+    """{output: the files its deps log records} for those ninja has a record of."""
+    deps = {}
+    for i in range(0, len(outputs), 200):
+        deps.update(parse_ninja_deps(run(
+            [os.path.join(root, "buildtools", "ninja"), "-C", out_dir, "-t", "deps"] +
+            outputs[i:i + 200]).stdout.decode(errors="replace")))
+    return deps
+
+
+def parse_ninja_deps(text):
+    """{output: files} from `ninja -t deps`; an output with no record is absent."""
+    deps, current = {}, None
+    for line in text.splitlines():
+        m = re.match(r"(\S+): #deps \d+", line)
+        if m:
+            current = deps.setdefault(m.group(1), set())
+        elif line.startswith("    ") and current is not None:
+            current.add(line.strip())
+        else:
+            current = None
+    return deps
+
+
+def code_only(text):
+    """text with comments and string literals blanked, keeping line numbers."""
+    def blank(m):
+        return re.sub(r"[^\n]", " ", m.group(0))
+    return re.sub(r'//[^\n]*|/\*.*?\*/|\br(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'',
+                  blank, text, flags=re.S)
+
+
+def enclosing_fn(code, pos):
+    """The text of the innermost fn body around pos, or the whole file."""
+    best = code
+    for m in re.finditer(r"\bfn\s+\w+[^{;]*\{", code[:pos]):
+        depth, i = 1, m.end()
+        while i < len(code) and depth:
+            depth += {"{": 1, "}": -1}.get(code[i], 0)
+            i += 1
+        if i > pos:
+            best = code[m.start():i]
+    return best
+
+
+def syscall_use_findings(path, label, text, struct_calls, shim_structs, owner, runtime):
+    """Findings for one source file: zx_* declarations and direct struct calls.
+
+    owner is "sys" for fuchsia_zircon_sys, "runtime" for fuchsia_runtime,
+    "vendored" for a third-party crate and None for every other crate; runtime
+    holds zircon/process.h's functions.
+    """
+    found, code, lines = [], code_only(text), text.splitlines()
+
+    def where(pos):
+        return "%s:%d" % (label, code.count("\n", 0, pos) + 1)
+
+    # Rule 1: an extern declaration (no body) of a zx_* symbol.
+    for m in re.finditer(r"\bfn\s+(\w+)\s*\(", code):
+        depth, i = 1, m.end()
+        while i < len(code) and depth:
+            depth += {"(": 1, ")": -1}.get(code[i], 0)
+            i += 1
+        end = re.search(r"[;{]", code[i:])
+        if not end or end.group(0) != ";":
+            continue
+        # Only the attributes directly before this fn name its symbol. Comments
+        # may sit among them; they are blank in code, so the span is found there
+        # and the attribute values, blank in code too, are read from text.
+        attrs = re.search(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?$",
+                          code[:m.start()]).span(1)
+        link = re.search(r'#\[link_name\s*=\s*"(\w+)"\]', text[attrs[0]:attrs[1]])
+        symbol = link.group(1) if link else m.group(1)
+        if not re.match(r"_?zx_\w+$", symbol):
+            continue
+        # The C runtime's functions belong to fuchsia_runtime; every other zx_*
+        # symbol (a syscall, a vDSO helper, a modern-only name) to the sys crate.
+        if symbol in runtime:
+            if owner != "runtime":
+                found.append(("fatal", "use", "-", symbol, "is declared at %s; a zx_* runtime "
+                              "function (zircon/process.h) is declared only in fuchsia_runtime, "
+                              "as upstream's fuchsia-runtime does" % where(m.start())))
+        elif owner == "vendored" and symbol.lstrip("_")[3:] not in struct_calls:
+            # A third-party crate may declare a syscall that takes no kernel
+            # struct; zx_abi_ir_check.py still checks every call to it. One
+            # that takes a struct would carry a definition no gate compares.
+            continue
+        elif owner != "sys":
+            found.append(("fatal", "use", "-", symbol, "is declared at %s; a zx_* symbol other "
+                          "than zircon/process.h's is declared only in fuchsia_zircon_sys, so "
+                          "use that declaration or the fuchsia_zircon API that wraps it"
+                          % where(m.start())))
+    # Rule 2: a direct call to a struct-carrying syscall, in any crate.
+    for m in re.finditer(r"\b(_?zx_(\w+))\s*\(", code):
+        if m.group(2) not in struct_calls or re.search(r"\bfn\s+$", code[:m.start()]):
+            continue
+        # The annotation is on the call's line or in the comment lines directly
+        # above it, so it cannot cover a later call.
+        line = code.count("\n", 0, m.start())
+        above = []
+        for i in range(line - 1, -1, -1):
+            if not lines[i].strip().startswith("//"):
+                break
+            above.append(lines[i])
+        note = next((PASSES.search(l) for l in [lines[line]] + above if PASSES.search(l)), None)
+        if note is None:
+            found.append(("fatal", "use", "-", m.group(1), "is called directly at %s; call it "
+                          "through the fuchsia_zircon API, or name the struct it passes with "
+                          "// zx-abi: passes fuchsia_zircon_sys::<type>" % where(m.start())))
+            continue
+        passed = note.group(1).split("::")[-1]
+        params = struct_calls[m.group(2)]
+        if note.group(1) == "bytes" and params:
+            found.append(("fatal", "use", "-", m.group(1), "at %s says it passes bytes, but "
+                          "this syscall's parameter is a kernel struct; name the shim struct"
+                          % where(m.start())))
+        elif note.group(1) != "bytes" and (
+                not note.group(1).startswith(SHIM_PATHS) or passed not in shim_structs or
+                not re.search(r"\b%s\b" % re.escape(passed), enclosing_fn(code, m.start()))):
+            found.append(("fatal", "use", "-", m.group(1), "at %s says it passes %s, which is "
+                          "not a shim struct the calling function uses" % (where(m.start()),
+                                                                           note.group(1))))
+        # A typed parameter fixes the struct, so the annotation must name it;
+        # only a selector's void* may carry another.
+        elif (note.group(1) != "bytes" and params and passed not in params and
+              m.group(2) not in SELECTOR_BUFFERS):
+            found.append(("fatal", "use", "-", m.group(1), "at %s says it passes %s, but this "
+                          "syscall takes %s" % (where(m.start()), note.group(1),
+                                                " or ".join(sorted(params)))))
+    # A struct syscall used other than by calling it by name, as an alias or a
+    # function value, could be called where this check does not see it.
+    uses = [(a.start(), a.end()) for a in re.finditer(r"\buse\b[^;]*;", code)]
+    for m in re.finditer(r"\b(_?zx_(\w+))\b(?!\s*\()", code):
+        if m.group(2) not in struct_calls or re.search(r"\bfn\s+$", code[:m.start()]):
+            continue
+        in_use = any(a <= m.start() < b for a, b in uses)
+        if in_use and not re.match(r"\s+as\s+\w", code[m.end():]):
+            continue
+        found.append(("fatal", "use", "-", m.group(1), "is %s at %s, which hides its calls "
+                      "from this check" % ("imported under another name" if in_use else
+                                           "used as a value", where(m.start()))))
+    return found
+
+
+def syscall_use(root, out_dir, cpu, header_text, c_layouts, shim_structs):
+    """Apply both rules to the sources of every built modern crate."""
+    struct_calls = struct_syscalls(header_text, c_layouts)
+    runtime = runtime_functions(root)
+    found, seen = [], set()
+    for output, sources in built_crates(root, out_dir):
+        if sources is None:
+            found.append(("fatal", "use", "-", output, "has no dep-info in ninja's deps log, "
+                          "so its modules are unknown and unchecked; rebuild it"))
+            continue
+        owner = ("sys" if SYSCALL_DECLARER in output else
+                 "runtime" if RUNTIME_DECLARER in output else
+                 "vendored" if VENDORED in output else None)
+        for src in sources:
+            path = os.path.normpath(os.path.join(out_dir, src))
+            if (path, owner) in seen or not path.endswith(".rs"):
+                continue
+            seen.add((path, owner))
+            try:
+                with open(path, errors="replace") as f:
+                    text = f.read()
+            except OSError as e:
+                found.append(("fatal", "use", "-", os.path.relpath(path, root),
+                              "is a source of %s but cannot be read (%s), so it is "
+                              "unchecked" % (output, e.strerror)))
+                continue
+            found += syscall_use_findings(path, os.path.relpath(path, root), text,
+                                          struct_calls, shim_structs, owner, runtime)
+    return [(sev, side, cpu, name, text) for sev, side, _, name, text in found]
+
+
 def shim_references(out_dirs):
     """Count the shim users' source files that name each ZX_/zx_/FDIO_ item.
 
@@ -968,6 +1264,12 @@ def main(argv=None):
                 compare(side, values, layouts, structs, ref_values, ref_layouts, cpu, findings,
                         refs, accepted, notes if side == "shim" else None, root,
                         types if side == "shim" else None)
+            # Every struct a syscall gets must be one of those just compared.
+            with open(syscall_header(root, abigen_tool, tmp)) as f:
+                header_text = f.read()
+            use = syscall_use(root, out_dir, cpu, header_text, c_layouts, set(sides["shim"][2]))
+            findings += use
+            summary.append("use [%s]: %d syscall-use findings" % (cpu, len(use)))
         summary.append("C [%s]: %d constants, %d structs from the 2018 headers"
                        % (cpu, len(c_values), len(c_layouts)))
 
@@ -978,7 +1280,8 @@ def main(argv=None):
     uses = shim_references([os.path.realpath(d) for d in args.out_dir])
     failing = sorted(findings, key=lambda f: (SEVERITY.index(f[0]), f[1:]))
     for severity, side, cpu, name, text in failing:
-        used = {"std": "used by std", "rt": "used by std_runtime"}.get(
+        used = {"std": "used by std", "rt": "used by std_runtime",
+                "use": "syscall use rule"}.get(
             side, "named in %d shim-user files" % uses[name])
         print("%-6s %-4s [%s] %s %s (%s)" % (severity, side, cpu, name, text, used))
     if args.verbose:

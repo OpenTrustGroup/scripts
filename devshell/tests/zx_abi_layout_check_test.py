@@ -7,6 +7,7 @@
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -239,6 +240,275 @@ class AnonymousMemberTest(unittest.TestCase):
         self.assertEqual(z.anonymous_member_layouts(fields, evaluated),
                          {"zx_irq_t": (8, 4, {"global_irq": 0, "level_triggered": 4}),
                           "zx_pci_bar_union_struct": (8, 4, {"handle": 0})})
+
+
+class NinjaDepsTest(unittest.TestCase):
+
+    def test_records_and_missing_ones(self):
+        text = """obj/libgetrandom.rlib: #deps 2, deps mtime 1791508224 (VALID)
+    ../../third_party/rust-crates/forks/getrandom-0.2.17/src/lib.rs
+    ../../third_party/rust-crates/forks/getrandom-0.2.17/src/fuchsia.rs
+
+obj/libnix.rlib: deps not found
+"""
+        self.assertEqual(z.parse_ninja_deps(text), {"obj/libgetrandom.rlib": {
+            "../../third_party/rust-crates/forks/getrandom-0.2.17/src/lib.rs",
+            "../../third_party/rust-crates/forks/getrandom-0.2.17/src/fuchsia.rs"}})
+
+
+class DefaultReachableTest(unittest.TestCase):
+
+    CRATES = [("obj/liba.rlib", {"a.rs"}), ("obj/libold.rlib", {"old.rs"})]
+    GRAPH = {"default": ["obj/default.stamp"], "obj/default.stamp": ["obj/liba.rlib"],
+             "obj/liba.rlib": ["a.rs"], "obj/libold.rlib": ["old.rs"]}
+
+    def test_keeps_what_the_default_target_reaches(self):
+        self.assertEqual(z.default_reachable(self.CRATES, self.GRAPH, ["default"]),
+                         [("obj/liba.rlib", {"a.rs"})])
+
+    def test_no_default_statement_keeps_every_crate(self):
+        self.assertEqual(z.default_reachable(self.CRATES, self.GRAPH, []), self.CRATES)
+
+    def test_fails_closed(self):
+        # A default the graph lacks, or one that reaches no crate, is an error
+        # rather than a scan of nothing.
+        with self.assertRaises(SystemExit):
+            z.default_reachable(self.CRATES, self.GRAPH, ["all"])
+        with self.assertRaises(SystemExit):
+            z.default_reachable(self.CRATES, dict(self.GRAPH, default=[]), ["default"])
+
+
+class SyscallUseTest(unittest.TestCase):
+
+    CALLS = {"port_queue": {"zx_port_packet_t"}, "object_get_info": set()}
+    SHIM = {"zx_port_packet_t", "zx_info_vmo_t"}
+    RUNTIME = {"zx_get_startup_handle", "zx_job_default", "_zx_job_default"}
+
+    def check(self, text, owner=None):
+        return [(f[3], f[4].split(" at ")[0]) for f in
+                z.syscall_use_findings("x.rs", "x.rs", text, self.CALLS, self.SHIM, owner,
+                                       self.RUNTIME)]
+
+    def test_kernel_syscall_declared_only_in_the_sys_crate(self):
+        text = """extern "C" {
+    fn zx_port_queue(handle: u32,
+                     packet: *const MyPacket) -> i32;
+    fn zx_task_kill(handle: u32) -> i32;
+}
+"""
+        self.assertEqual(self.check(text), [("zx_port_queue", "is declared"),
+                                            ("zx_task_kill", "is declared")])
+        self.assertEqual(len(self.check(text, owner="runtime")), 2)
+        self.assertEqual(self.check(text, owner="sys"), [])
+
+    def test_vendored_crate_may_declare_a_syscall_without_a_struct(self):
+        text = """extern "C" {
+    #[link_name = "_zx_cprng_draw"]
+    fn zx_cprng_draw(buffer: *mut u8, length: usize, actual: *mut usize) -> i32;
+    fn zx_port_queue(handle: u32, packet: *const u8) -> i32;
+}
+"""
+        # A struct-carrying declaration still belongs to the sys crate.
+        self.assertEqual(self.check(text, owner="vendored"), [("zx_port_queue", "is declared")])
+        self.assertEqual([n for n, _ in self.check(text)], ["_zx_cprng_draw", "zx_port_queue"])
+
+    def test_runtime_function_declared_only_in_fuchsia_runtime(self):
+        text = """extern "C" {
+    fn zx_get_startup_handle(hnd_info: u32) -> u32;
+    fn zx_job_default() -> u32;
+}
+"""
+        self.assertEqual([n for n, _ in self.check(text)],
+                         ["zx_get_startup_handle", "zx_job_default"])
+        self.assertEqual(len(self.check(text, owner="sys")), 2)
+        self.assertEqual(self.check(text, owner="runtime"), [])
+
+    def test_other_zx_symbols_belong_to_the_sys_crate(self):
+        # A vDSO helper or a modern-only syscall is not a runtime function.
+        text = """extern "C" {
+    fn zx_status_get_string(status: i32) -> *const u8;
+    fn zx_system_get_page_size() -> u32;
+}
+"""
+        self.assertEqual(self.check(text, owner="sys"), [])
+        self.assertEqual([n for n, _ in self.check(text, owner="runtime")],
+                         ["zx_status_get_string", "zx_system_get_page_size"])
+
+    def test_link_name_is_the_symbol(self):
+        text = """extern "C" {
+    #[link_name = "zx_debug_write"]
+    fn debug_write_raw(buf: *const u8, len: u32) -> i32;
+}
+"""
+        self.assertEqual([n for n, _ in self.check(text)], ["zx_debug_write"])
+        self.assertEqual(self.check(text, owner="sys"), [])
+
+    def test_link_name_across_comments(self):
+        text = """extern "C" {
+    #[link_name = "zx_port_queue"]
+    /// Queues a packet.
+    // (Another comment.)
+    fn q(handle: u32, packet: *const MyPacket) -> i32;
+}
+"""
+        self.assertEqual([n for n, _ in self.check(text)], ["zx_port_queue"])
+
+    def test_link_name_belongs_only_to_its_own_fn(self):
+        text = """extern "C" {
+    #[link_name = "zx_handle_close"]
+    fn close(h: u32) -> i32;
+    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+    #[link_name = "write"]
+    fn raw_write(fd: i32) -> isize;
+    fn zx_port_queue(handle: u32, packet: *const MyPacket) -> i32;
+}
+"""
+        # The attribute names close, not write, and a non-zx link_name does not
+        # hide the zx_port_queue after it.
+        self.assertEqual([n for n, _ in self.check(text)], ["zx_handle_close", "zx_port_queue"])
+
+    def test_fn_pointer_before_the_pointer_parameter(self):
+        text = """extern "C" {
+    fn zx_port_queue(cb: extern "C" fn(u32), packet: *const MyPacket) -> i32;
+}
+"""
+        self.assertEqual([n for n, _ in self.check(text)], ["zx_port_queue"])
+
+    def test_a_function_with_a_body_is_not_a_declaration(self):
+        self.assertEqual(self.check("pub unsafe fn zx_port_queue(p: *const u8) -> i32 { 0 }\n"), [])
+
+    def test_direct_struct_call_needs_an_annotation(self):
+        text = """fn f(h: u32, p: &MyPacket) {
+    unsafe { sys::zx_port_queue(h, p as *const _ as *const _) };
+    // zx_port_queue(h, p) in a comment is not a call.
+    let s = "zx_port_queue(";
+}
+"""
+        # No crate is exempt, the shim included.
+        self.assertEqual(self.check(text), [("zx_port_queue", "is called directly")])
+        self.assertEqual(self.check(text, owner="sys"), [("zx_port_queue", "is called directly")])
+
+    def test_annotated_call_naming_a_shim_struct_it_uses(self):
+        text = """fn f(h: u32) {
+    let packet = sys::zx_port_packet_t::default();
+    // zx-abi: passes fuchsia_zircon_sys::zx_port_packet_t
+    unsafe { sys::zx_port_queue(h, &packet) };
+}
+"""
+        self.assertEqual(self.check(text), [])
+
+    def test_annotation_must_name_a_shim_struct_the_function_uses(self):
+        unused = """fn f(h: u32, p: &MyPacket) {
+    // zx-abi: passes fuchsia_zircon_sys::zx_port_packet_t
+    unsafe { sys::zx_port_queue(h, p as *const _ as *const _) };
+}
+"""
+        foreign = unused.replace("zx_port_packet_t", "MyPacket")
+        self.assertEqual([m for _, m in self.check(unused)], ["at x.rs:3 says it passes "
+                         "fuchsia_zircon_sys::zx_port_packet_t, which is not a shim struct the "
+                         "calling function uses"])
+        self.assertEqual(len(self.check(foreign)), 1)
+
+    def test_annotation_covers_only_the_next_call(self):
+        text = """fn f(h: u32, p: &MyPacket) {
+    let packet = sys::zx_port_packet_t::default();
+    // zx-abi: passes fuchsia_zircon_sys::zx_port_packet_t
+    unsafe { sys::zx_port_queue(h, &packet) };
+    unsafe { sys::zx_port_queue(h, p as *const _ as *const _) };
+}
+"""
+        self.assertEqual([(n, m) for n, m in self.check(text)],
+                         [("zx_port_queue", "is called directly")])
+
+    def test_annotation_must_use_a_shim_path(self):
+        text = """fn f(h: u32) {
+    let packet = sys::zx_port_packet_t::default();
+    // zx-abi: passes my_crate::zx_port_packet_t
+    unsafe { sys::zx_port_queue(h, &packet) };
+}
+"""
+        self.assertEqual(len(self.check(text)), 1)
+
+    def test_annotation_must_name_the_parameter_struct(self):
+        # Another shim struct the function happens to use does not cover a
+        # typed parameter: the call below passes a local MyPacket.
+        text = """fn f(h: u32, p: &MyPacket, info: &sys::zx_info_vmo_t) {
+    // zx-abi: passes fuchsia_zircon_sys::zx_info_vmo_t
+    unsafe { sys::zx_port_queue(h, p as *const _ as *const _) };
+}
+"""
+        self.assertEqual([m for _, m in self.check(text)],
+                         ["at x.rs:3 says it passes fuchsia_zircon_sys::zx_info_vmo_t, but "
+                          "this syscall takes zx_port_packet_t"])
+
+    def test_bytes_annotation(self):
+        text = """fn name(h: u32, buf: &mut [u8]) {
+    // zx-abi: passes bytes
+    unsafe { sys::zx_object_get_info(h, 0, buf.as_mut_ptr(), 0, null_mut(), null_mut()) };
+}
+"""
+        self.assertEqual(self.check(text), [])
+
+    def test_bytes_is_only_for_selector_buffers(self):
+        text = """fn f(h: u32, p: &MyPacket) {
+    // zx-abi: passes bytes
+    unsafe { sys::zx_port_queue(h, p as *const _ as *const _) };
+}
+"""
+        self.assertEqual([m for _, m in self.check(text)],
+                         ["at x.rs:3 says it passes bytes, but this syscall's parameter is a "
+                          "kernel struct; name the shim struct"])
+
+    def test_struct_syscall_as_a_value(self):
+        text = """use fuchsia_zircon_sys::zx_port_queue;
+fn f() {
+    let queue = sys::zx_port_queue;
+}
+"""
+        self.assertEqual(self.check(text), [("zx_port_queue", "is used as a value")])
+
+    def test_raw_string_hashes_must_match(self):
+        text = """fn f() {
+    let s = r#"a " zx_port_queue(1) "#;
+}
+"""
+        self.assertEqual(self.check(text), [])
+
+    def test_alias_hides_calls(self):
+        self.assertEqual(self.check("use fuchsia_zircon_sys::zx_port_queue as queue;\n"),
+                         [("zx_port_queue", "is imported under another name")])
+
+    def test_runtime_functions_from_process_h(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        header = os.path.join(root, z.PUBLIC_INCLUDE, "zircon", "process.h")
+        os.makedirs(os.path.dirname(header))
+        with open(header, "w") as f:
+            f.write("""// zx_handle_t zx_commented_out(void);
+/* Returns zx_status_get_string(status). */
+zx_handle_t zx_job_default(void);
+zx_handle_t _zx_job_default(void);
+zx_handle_t zx_get_startup_handle(uint32_t hnd_info);
+""")
+        self.assertEqual(z.runtime_functions(root),
+                         {"zx_job_default", "_zx_job_default", "zx_get_startup_handle"})
+
+    def test_struct_syscalls_from_the_header(self):
+        header = """extern zx_status_t zx_port_queue(
+    ZX_SYSCALL_PARAM_ATTR(handle_use) zx_handle_t handle,
+    const zx_port_packet_t* packet) __LEAF_FN;
+
+extern zx_status_t zx_object_signal(
+    zx_handle_t handle,
+    uint32_t clear_mask) __LEAF_FN;
+
+extern zx_status_t zx_object_get_info(
+    zx_handle_t handle,
+    uint32_t topic,
+    void* buffer) __LEAF_FN;
+"""
+        self.assertEqual(z.struct_syscalls(header, {"zx_port_packet_t": (48, 8, {})}),
+                         {"port_queue": {"zx_port_packet_t"}, "object_get_info": set()})
 
 
 class AnnotationTest(unittest.TestCase):
