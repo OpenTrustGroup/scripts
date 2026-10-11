@@ -348,9 +348,11 @@ def anonymous_member_layouts(fields, evaluated):
 # Rust side.
 
 def ninja_command(root, out_dir, target):
+    """The rustc invocation that builds target, without the depfile cleanup
+    the toolchain runs after it, since a probe that reuses it writes none."""
     out = run([os.path.join(root, "buildtools", "ninja"), "-C", out_dir, "-t", "commands",
                target]).stdout.decode()
-    return out.strip().splitlines()[-1]
+    return re.sub(r" && sed -i -e '/\^#/d' \S+\.d$", "", out.strip().splitlines()[-1])
 
 
 def rust_items(text, public=True, struct_names=r"(?:zx|fdio)_\w+"):
