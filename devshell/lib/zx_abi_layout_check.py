@@ -510,14 +510,17 @@ def shim_rlibs(out_dir):
 
 
 def shim_side(root, out_dir, tmp):
+    """The shim's items as fuchsia_zircon_sys exports them, plus the findings for
+    the fuchsia_zircon_types definitions it hides."""
     rlibs = shim_rlibs(out_dir)
-    consts, structs = set(), {}
+    consts, structs, own = set(), {}, {}
     for crate, rlib in rlibs.items():
         cmd = ninja_command(root, out_dir, rlib)
         cmd = re.sub(r"--emit=dep-info=\S+?,link", "-Zunpretty=expanded", cmd)
         cmd = re.sub(r" -o \S+", "", cmd, count=1)
         text = run(["bash", "-c", "cd %s && %s" % (out_dir, cmd)]).stdout.decode(errors="replace")
         c, s = rust_items(text)
+        own[crate] = (c, s)
         consts |= c
         structs.update(s)
     sys_rlib = rlibs["fuchsia_zircon_sys"]
@@ -526,7 +529,39 @@ def shim_side(root, out_dir, tmp):
         sys_rlib, os.path.dirname(sys_rlib))
     values, layouts, dropped = compile_rust_probe(
         template, "z::", consts, structs, "extern crate fuchsia_zircon_sys as z;", tmp, "shim")
-    return values, layouts, structs, dropped
+    # fuchsia_zircon_sys re-exports fuchsia_zircon_types with a glob, and a
+    # definition of its own hides the types one of the same name. The hidden
+    # one is still public, so a crate that names fuchsia_zircon_types gets it:
+    # measure it through that path, and fail if it differs.
+    types_c, types_s = own["fuchsia_zircon_types"]
+    sys_c, sys_s = own["fuchsia_zircon_sys"]
+    hidden_c = types_c & sys_c
+    hidden_s = {n: v for n, v in types_s.items() if n in sys_s}
+    hidden = []
+    if hidden_c or hidden_s:
+        types_rlib = rlibs["fuchsia_zircon_types"]
+        tvalues, tlayouts, tdropped = compile_rust_probe(
+            template + " --extern fuchsia_zircon_types=%s" % types_rlib, "t::", hidden_c,
+            hidden_s, "extern crate fuchsia_zircon_types as t;", tmp, "shim_types")
+        dropped += tdropped
+        hidden = shadowed_findings(values, layouts, tvalues, tlayouts)
+    return values, layouts, structs, dropped, hidden
+
+
+def shadowed_findings(values, layouts, tvalues, tlayouts):
+    """(severity, name, text) for each hidden types definition that differs."""
+    found = []
+    for n, (v, _) in sorted(tvalues.items()):
+        if n in values and values[n][0] != v:
+            found.append(("fatal", n, "is %#x in fuchsia_zircon_types, which fuchsia_zircon_sys "
+                          "hides with %#x; a crate that names the types one gets the other value"
+                          % (v, values[n][0])))
+    for n, layout in sorted(tlayouts.items()):
+        if n in layouts and layouts[n] != layout:
+            found.append(("fatal", n, "has another layout in fuchsia_zircon_types than the "
+                          "fuchsia_zircon_sys definition that hides it (%s bytes vs %s)"
+                          % (layout[0], layouts[n][0])))
+    return found
 
 
 def std_side(root, out_dir, rust, tmp):
@@ -1228,7 +1263,11 @@ def main(argv=None):
             for side, fn in (("shim", lambda: shim_side(root, out_dir, tmp)),
                              ("rt", lambda: runtime_side(root, out_dir, tmp)),
                              ("std", lambda: std_side(root, out_dir, rust, tmp))):
-                values, layouts, structs, dropped = sides[side] = fn()
+                result = fn()
+                values, layouts, structs, dropped = sides[side] = result[:4]
+                # Only the shim side also reports the definitions it hides.
+                for sev, n, text in (result[4] if len(result) > 4 else []):
+                    findings.append((sev, side, cpu, n, text))
                 summary.append("%s [%s]: %d constants, %d structs compared; %d items not "
                                "evaluable" % (side, cpu, len(values), len(layouts), len(dropped)))
                 for d in dropped:

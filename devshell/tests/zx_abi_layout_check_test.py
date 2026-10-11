@@ -201,6 +201,19 @@ class CompareTest(unittest.TestCase):
                          [("high", "zx_port_packet_t")])
 
 
+class ShadowedTest(unittest.TestCase):
+
+    def test_hidden_types_definitions_that_differ_fail(self):
+        values = {"ZX_VMO_OP_ZERO": (0, 4), "ZX_VMO_CHILD_SNAPSHOT": (1, 4)}
+        layouts = {"zx_packet_signal_t": (32, 8, {"trigger": 0})}
+        tvalues = {"ZX_VMO_OP_ZERO": (10, 4), "ZX_VMO_CHILD_SNAPSHOT": (1, 4)}
+        tlayouts = {"zx_packet_signal_t": (16, 8, {"trigger": 0})}
+        # The same value twice is only a duplicate; another value is two meanings.
+        self.assertEqual([(f[0], f[1]) for f in
+                          z.shadowed_findings(values, layouts, tvalues, tlayouts)],
+                         [("fatal", "ZX_VMO_OP_ZERO"), ("fatal", "zx_packet_signal_t")])
+
+
 class ShimTypesTest(unittest.TestCase):
 
     def test_types_from_multiconst_and_const(self):
