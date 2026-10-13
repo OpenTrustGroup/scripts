@@ -209,7 +209,8 @@
         "zircon.kernel.all.hee",
         "target.zircon.core.hee",
         "zircon.core.userboot",
-        "zircon.core.userboot.hee"
+        "zircon.core.userboot.hee",
+        "target.crosvm.version"
       ],
       "shards": {
         "host": {
@@ -900,6 +901,21 @@
       "command": [
         "/system/test/machina_unittests",
         "--gtest_filter=VirtioVsockTest.*"
+      ]
+    },
+    {
+      "id": "target.crosvm.version",
+      "name": "crosvm runs in the tbox guest",
+      "description": "Boots the tbox Linux guest, which stands in for the SOS in the crosvm evaluation (OT-274), and runs crosvm version from the guest's test-utility disk. crosvm is built in-tree by Cargo from vendored crates; the test passes when the version line names that build. It launches the guest itself and destroys it again.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 600,
+      "command": [
+        "/system/test/rust/crosvm_version_test"
       ]
     },
     {
