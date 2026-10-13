@@ -49,6 +49,12 @@ ASAN_OPT=$(echo "${FUCHSIA_VARIANT}" | grep -q \"asan\" && echo -A || :)
 fx-command-run build-zircon ${ASAN_OPT} USE_CLANG=true WITH_SYZKALLER=${WITH_SYZKALLER}
 # GRT: If need openssl, uncomment this command. And detail is in file "third_party/openssl/README.nebula.md".
 fx-command-run build-openssl
+# OTG: venus-ci's guest test disk carries the REE kernel for crosvm's user
+# VM (Jira OT-278), and the GN build copies it in. The kernel needs nothing
+# from the GN build (the REE rootfs does), so build it alone first.
+if [[ "${ZIRCON_PROJECT}" == "venus-ci" ]]; then
+  fx-command-run bazel-ree --target "//:linux-image-${BAZEL_CONFIG#linux_}"
+fi
 fx-command-run build
 
 if [[ -z "${ZIRCON_PROJECT}" ]]; then

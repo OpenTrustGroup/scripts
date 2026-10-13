@@ -11,6 +11,7 @@
 ## optional arguments:
 ##   --config    BAZEL_CONFIG        Avaliable values: linux_4.9, linux_4.19, linux_5.4
 ##   --rebuild                       Force rebuild all packages
+##   --target    LABEL               Build only LABEL instead of //:all
 ##
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"/lib/vars.sh
@@ -23,6 +24,8 @@ readonly REE_TRUSTY_PATH="${FUCHSIA_DIR}/third_party/ree-trusty"
 
 declare BAZEL_CONFIG="${BAZEL_CONFIG:-linux_4.9}"
 declare REBUILD="false"
+# OTG: --target lets fx full-build build the REE kernel alone (Jira OT-278).
+declare TARGET="//:all"
 
 while [[ $# -ne 0 ]]; do
   case "$1" in
@@ -36,6 +39,14 @@ while [[ $# -ne 0 ]]; do
       ;;
     --rebuild)
       REBUILD="true"
+      ;;
+    --target)
+      if [[ $# -lt 2 ]]; then
+        fx-command-help
+        exit 1
+      fi
+      TARGET="${2}"
+      shift
       ;;
     --)
       shift
@@ -83,7 +94,7 @@ fi
 pushd "${BAZEL_REE_DIR}" > /dev/null
 
 # TODO: Remove these action_env once openssl supports rules_cc instead of rules_foreign_cc.
-bazelisk build //:all \
+bazelisk build "${TARGET}" \
   --action_env="CLANG_TOOLCHAIN_PREFIX=${CLANG_TOOLCHAIN_PREFIX}" \
   --action_env="CLANG_TOOLCHAIN_SYSROOT=${CLANG_TOOLCHAIN_SYSROOT}" \
   --action_env="GCC_TOOLCHAIN_PREFIX=${GCC_TOOLCHAIN_PREFIX}" \
