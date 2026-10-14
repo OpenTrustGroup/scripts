@@ -67,6 +67,27 @@ from zx_abi_ir_check import (CLANG, RUST_MODERN, ABIGEN_TOOL, PUBLIC_INCLUDE,  #
 
 FDIO_INCLUDE = "zircon/system/ulib/fdio/include"
 LIBC_INCLUDE = "out/build-zircon/build-%s/sysroot/include"
+
+
+def zircon_sysroot_include(root, out_dir, cpu):
+    """The libc headers of the zircon build that out_dir links against.
+
+    The zircon build is build-<zircon_project> when the out dir's args.gn sets
+    one (nebula's venus-ci, venus-tee, ...), else build-<target_cpu>, as
+    vars.sh names it. Each out dir is resolved on its own, so several out dirs
+    of different cpus or projects each get theirs. Another build's sysroot
+    may be stale, so a missing one is an error.
+    """
+    project = cpu
+    with open(os.path.join(out_dir, "args.gn")) as f:
+        m = re.search(r'^\s*zircon_project\s*=\s*"([^"]+)"', f.read(), re.M)
+    if m:
+        project = m.group(1)
+    d = os.path.join(root, LIBC_INCLUDE % project)
+    if not os.path.isdir(d):
+        raise SystemExit("error: no zircon sysroot at %s for %s; build zircon first"
+                         % (d, out_dir))
+    return d
 SHIM_CRATES = ["fuchsia_zircon_types", "fuchsia_zircon_sys"]
 STD_SOURCES = ["std/src/sys/pal/unix/fuchsia.rs", "test/src/test_result.rs"]
 NAME = re.compile(r"(?:ZX|FDIO)_\w+$")
@@ -115,6 +136,18 @@ def c_headers(root):
             paths += [os.path.relpath(os.path.join(dirpath, f), top)
                       for f in sorted(files) if f.endswith(".h")]
     return sorted(paths)
+
+
+def header_names(root, header):
+    """The ZX_*/FDIO_* macros and zx_*/fdio_* types a public header defines."""
+    for base in (PUBLIC_INCLUDE, FDIO_INCLUDE):
+        path = os.path.join(root, base, header)
+        if os.path.exists(path):
+            with open(path, errors="replace") as f:
+                text = f.read()
+            return (set(re.findall(r"#\s*define\s+((?:ZX|FDIO)_\w+)", text)) |
+                    set(re.findall(r"\b((?:zx|fdio)_\w+_t)\b", text)))
+    return set()
 
 
 def c_names(root, headers):
@@ -170,7 +203,8 @@ def c_typedefs(root, headers):
     return names
 
 
-def compile_c_probe(root, clang, triple, inc, headers, consts, tags, tmp, exprs=None):
+def compile_c_probe(root, clang, triple, inc, headers, consts, tags, tmp, sysroot,
+                    exprs=None):
     """Return ({const: (value, size)}, layout dump text, dropped headers, {expr key: value}).
 
     exprs maps a key to a C integer expression the probe evaluates as well.
@@ -180,9 +214,7 @@ def compile_c_probe(root, clang, triple, inc, headers, consts, tags, tmp, exprs=
     exprs = sorted((exprs or {}).items())
     # fdio's headers include libc's. The sysroot's own copy of the zircon
     # headers comes last, so this tree's public headers always win.
-    cpu = "arm64" if triple.startswith("aarch64") else "x64"
-    libc = [a for d in [os.path.join(root, LIBC_INCLUDE % cpu)] if os.path.isdir(d)
-            for a in ("-idirafter", d)]
+    libc = ["-idirafter", sysroot]
     # A fatal error stops clang at the first one, so allow a pass per header.
     for _ in range(len(headers) + 20):
         lines = ["#include <%s>" % h for h in includes]
@@ -278,7 +310,7 @@ def parse_layout_dump(dump):
     return records
 
 
-def c_side(root, abigen_tool, clang, triple, tmp):
+def c_side(root, abigen_tool, clang, triple, tmp, sysroot):
     header = syscall_header(root, abigen_tool, tmp)
     inc = os.path.dirname(os.path.dirname(os.path.dirname(header)))
     headers = c_headers(root)
@@ -286,7 +318,7 @@ def c_side(root, abigen_tool, clang, triple, tmp):
     fields = anonymous_member_fields(root)
     exprs = anonymous_member_exprs(fields)
     values, dump, dropped, evaluated = compile_c_probe(root, clang, triple, inc, headers,
-                                                       consts, tags, tmp, exprs)
+                                                       consts, tags, tmp, sysroot, exprs)
     records = parse_layout_dump(dump)
     layouts = {}
     for name, tag in c_typedefs(root, headers).items():
@@ -691,7 +723,7 @@ def runtime_functions(root):
 
 
 def built_crates(root, out_dir):
-    """(output, sources) of each live modern Rust crate the build made.
+    """(output, root source, sources) of each live modern Rust crate the build made.
 
     The sources are every file rustc read for the crate, from the dep-info
     ninja keeps in its deps log, so a module gn does not list (a vendored
@@ -712,16 +744,16 @@ def built_crates(root, out_dir):
         if m or line.startswith("build "):
             if edge and os.path.exists(os.path.join(out_dir, edge[0])):
                 crates.append(edge)
-            edge = (m.group(1), {m.group(3)}) if m else None
+            edge = (m.group(1), m.group(3), {m.group(3)}) if m else None
         elif edge and line.startswith("  sources ="):
-            edge[1].update(line.split("=", 1)[1].split())
+            edge[2].update(line.split("=", 1)[1].split())
     # A crate output an older build left behind, which the default targets
     # no longer reach, is not part of this build. With no default statement
     # ninja builds every output, so every crate counts.
     crates = default_reachable(crates, graph, defaults)
-    deps = ninja_deps(root, out_dir, [output for output, _ in crates])
-    return [(output, sorted(sources | deps[output]) if output in deps else None)
-            for output, sources in crates]
+    deps = ninja_deps(root, out_dir, [c[0] for c in crates])
+    return [(output, src, sorted(sources | deps[output]) if output in deps else None)
+            for output, src, sources in crates]
 
 
 def default_reachable(crates, graph, defaults):
@@ -745,6 +777,15 @@ def default_reachable(crates, graph, defaults):
         raise SystemExit("error: none of the %d built Rust crates is reachable from the "
                          "ninja default target %s" % (len(crates), " ".join(defaults)))
     return kept
+
+
+def crate_owner(root, out_dir, crate_root):
+    """Which layer a crate is, from its root source rather than its output path:
+    a vendored rlib may be written anywhere under obj/."""
+    path = "/" + os.path.relpath(os.path.normpath(os.path.join(out_dir, crate_root)), root)
+    return ("sys" if SYSCALL_DECLARER in path else
+            "runtime" if RUNTIME_DECLARER in path else
+            "vendored" if VENDORED in path else None)
 
 
 def ninja_deps(root, out_dir, outputs):
@@ -775,7 +816,7 @@ def code_only(text):
     """text with comments and string literals blanked, keeping line numbers."""
     def blank(m):
         return re.sub(r"[^\n]", " ", m.group(0))
-    return re.sub(r'//[^\n]*|/\*.*?\*/|\br(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'',
+    return re.sub(r'//[^\n]*|/\*.*?\*/|\b[bc]?r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'',
                   blank, text, flags=re.S)
 
 
@@ -818,7 +859,15 @@ def syscall_use_findings(path, label, text, struct_calls, shim_structs, owner, r
         # and the attribute values, blank in code too, are read from text.
         attrs = re.search(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?$",
                           code[:m.start()]).span(1)
-        link = re.search(r'#\[link_name\s*=\s*"(\w+)"\]', text[attrs[0]:attrs[1]])
+        # link_name may also sit inside a cfg_attr, as libc-like crates write
+        # it. One this cannot read could name any symbol, so it fails.
+        attr_text = text[attrs[0]:attrs[1]]
+        link = re.search(r'\blink_name\s*=\s*"(\w+)"', attr_text)
+        if not link and re.search(r"\blink_name\b", attr_text):
+            found.append(("fatal", "use", "-", m.group(1), "at %s has a link_name this check "
+                          "cannot read, so the symbol it binds is unchecked; write it as "
+                          '#[link_name = "..."]' % where(m.start())))
+            continue
         symbol = link.group(1) if link else m.group(1)
         if not re.match(r"_?zx_\w+$", symbol):
             continue
@@ -896,14 +945,12 @@ def syscall_use(root, out_dir, cpu, header_text, c_layouts, shim_structs):
     struct_calls = struct_syscalls(header_text, c_layouts)
     runtime = runtime_functions(root)
     found, seen = [], set()
-    for output, sources in built_crates(root, out_dir):
+    for output, crate_root, sources in built_crates(root, out_dir):
         if sources is None:
             found.append(("fatal", "use", "-", output, "has no dep-info in ninja's deps log, "
                           "so its modules are unknown and unchecked; rebuild it"))
             continue
-        owner = ("sys" if SYSCALL_DECLARER in output else
-                 "runtime" if RUNTIME_DECLARER in output else
-                 "vendored" if VENDORED in output else None)
+        owner = crate_owner(root, out_dir, crate_root)
         for src in sources:
             path = os.path.normpath(os.path.join(out_dir, src))
             if (path, owner) in seen or not path.endswith(".rs"):
@@ -1255,10 +1302,9 @@ def main(argv=None):
         out_dir = os.path.realpath(out_dir)
         cpu = target_cpu(out_dir)
         with tempfile.TemporaryDirectory() as tmp:
+            sysroot = zircon_sysroot_include(root, out_dir, cpu)
             c_values, c_layouts, c_dropped = c_side(root, abigen_tool, clang, TRIPLES[cpu],
-                                                    tmp)
-            skipped += ["C [%s]: header %s does not compile on its own" % (cpu, h)
-                        for h in c_dropped]
+                                                    tmp, sysroot)
             sides = {}
             for side, fn in (("shim", lambda: shim_side(root, out_dir, tmp)),
                              ("rt", lambda: runtime_side(root, out_dir, tmp)),
@@ -1275,6 +1321,15 @@ def main(argv=None):
                     # An item the probe cannot evaluate is an item left
                     # unchecked; only one the build's cfg removed is absent.
                     (skipped if d[-1] == "configured out" else broken).append(line)
+            # A header the C probe had to drop leaves its names without a kernel
+            # value. That is only a gap if a Rust side defines one of them.
+            rust_names = set().union(*(set(v) | set(l) for v, l, _, _ in sides.values()))
+            for h in c_dropped:
+                used = sorted(header_names(root, h) & rust_names)
+                (broken if used else skipped).append(
+                    "C [%s]: header %s does not compile on its own%s" % (
+                        cpu, h, "; it defines %s, which Rust uses" % ", ".join(used)
+                        if used else ""))
             # std_runtime: its constants, and the structs that mirror the kernel.
             rt_values, rt_layouts, rt_structs, _ = sides["rt"]
             # std_runtime is a translation layer: its modern-side constants

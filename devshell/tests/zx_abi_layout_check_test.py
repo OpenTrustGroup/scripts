@@ -269,6 +269,54 @@ obj/libnix.rlib: deps not found
             "../../third_party/rust-crates/forks/getrandom-0.2.17/src/fuchsia.rs"}})
 
 
+class ReviewFixesTest(unittest.TestCase):
+
+    def test_owner_comes_from_the_crate_root(self):
+        root = "/src"
+        out = "/src/out/arm64"
+        # A vendored rlib written flat under obj/ is still vendored.
+        self.assertEqual(z.crate_owner(root, out, "../../third_party/rust-crates/forks/"
+                                       "getrandom-0.2.17/src/lib.rs"), "vendored")
+        self.assertEqual(z.crate_owner(root, out, "../../garnet/lib/rust/crates/shim/zircon/"
+                                       "fuchsia_zircon_sys/src/lib.rs"), "sys")
+        self.assertIsNone(z.crate_owner(root, out, "../../garnet/lib/rust/crates/fxfs/"
+                                        "src/lib.rs"))
+
+    def test_sysroot_follows_the_out_dirs_zircon_project(self):
+        with tempfile.TemporaryDirectory() as root:
+            for p in ("arm64", "x64", "venus-ci"):
+                os.makedirs(os.path.join(root, z.LIBC_INCLUDE % p))
+            def out(name, args):
+                d = os.path.join(root, "out", name)
+                os.makedirs(d)
+                with open(os.path.join(d, "args.gn"), "w") as f:
+                    f.write(args)
+                return d
+            # Each out dir gets its own, whatever the environment says.
+            os.environ["ZIRCON_BUILD_DIR"] = os.path.join(root, "out/build-zircon/build-x64")
+            try:
+                self.assertTrue(z.zircon_sysroot_include(
+                    root, out("a", 'target_cpu = "arm64"\n'), "arm64").endswith(
+                        "build-arm64/sysroot/include"))
+                self.assertTrue(z.zircon_sysroot_include(
+                    root, out("v", 'target_cpu = "arm64"\nzircon_project = "venus-ci"\n'),
+                    "arm64").endswith("build-venus-ci/sysroot/include"))
+                with self.assertRaises(SystemExit):
+                    z.zircon_sysroot_include(
+                        root, out("t", 'zircon_project = "venus-tee"\n'), "arm64")
+            finally:
+                del os.environ["ZIRCON_BUILD_DIR"]
+
+    def test_header_names(self):
+        with tempfile.TemporaryDirectory() as root:
+            d = os.path.join(root, z.PUBLIC_INCLUDE, "zircon", "device")
+            os.makedirs(d)
+            with open(os.path.join(d, "ramdisk.h"), "w") as f:
+                f.write("#define ZX_RAMDISK_X 1\ntypedef struct { int a; } zx_ramdisk_t;\n")
+            self.assertEqual(z.header_names(root, "zircon/device/ramdisk.h"),
+                             {"ZX_RAMDISK_X", "zx_ramdisk_t"})
+
+
 class DefaultReachableTest(unittest.TestCase):
 
     CRATES = [("obj/liba.rlib", {"a.rs"}), ("obj/libold.rlib", {"old.rs"})]
@@ -347,6 +395,18 @@ class SyscallUseTest(unittest.TestCase):
         self.assertEqual([n for n, _ in self.check(text, owner="runtime")],
                          ["zx_status_get_string", "zx_system_get_page_size"])
 
+    def test_raw_byte_string_does_not_hide_code(self):
+        # A raw byte or C string must not be read as a plain string that runs
+        # on to the next quote and blanks the call after it.
+        for lit in ('br#"a"b"#', 'cr#"a"b"#', 'r#"a"b"#'):
+            text = """fn f(h: u32, p: &MyPacket) {
+    let s = %s;
+    unsafe { sys::zx_port_queue(h, p as *const _ as *const _) };
+    log("done");
+}
+""" % lit
+            self.assertEqual(self.check(text), [("zx_port_queue", "is called directly")], lit)
+
     def test_link_name_is_the_symbol(self):
         text = """extern "C" {
     #[link_name = "zx_debug_write"]
@@ -365,6 +425,24 @@ class SyscallUseTest(unittest.TestCase):
 }
 """
         self.assertEqual([n for n, _ in self.check(text)], ["zx_port_queue"])
+
+    def test_link_name_inside_cfg_attr(self):
+        text = """extern "C" {
+    #[cfg_attr(target_os = "fuchsia", link_name = "zx_port_queue")]
+    fn q(handle: u32, packet: *const MyPacket) -> i32;
+}
+"""
+        self.assertEqual([n for n, _ in self.check(text)], ["zx_port_queue"])
+
+    def test_unreadable_link_name_fails(self):
+        text = """extern "C" {
+    #[link_name = concat!("zx_", "port_queue")]
+    fn q(handle: u32, packet: *const MyPacket) -> i32;
+}
+"""
+        self.assertEqual([m for _, m in self.check(text)],
+                         ["at x.rs:3 has a link_name this check cannot read, so the symbol "
+                          'it binds is unchecked; write it as #[link_name = "..."]'])
 
     def test_link_name_belongs_only_to_its_own_fn(self):
         text = """extern "C" {
