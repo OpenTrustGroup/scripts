@@ -90,6 +90,7 @@
         "target.guest.zenoh_vsock_2vm_e2e",
         "target.guest.zenoh_vsock_e2e",
         "target.guest.zenoh_vsock_stress",
+        "target.littlefs",
         "target.machina.virtio_vsock",
         "target.rust.async_utils",
         "target.rust.bitflags",
@@ -669,6 +670,21 @@
       "timeout_seconds": 180,
       "command": [
         "/system/test/vmm_integration_tests"
+      ]
+    },
+    {
+      "id": "target.littlefs",
+      "name": "littlefs server",
+      "description": "Mounts the littlefs server -- what the MT8668 board's /data runs on -- on a ramdisk and remounts it, so every case starts from what is on disk: a file found through a directory nothing has opened (the board's guests could not open /data/guest/Image until something listed /data/guest, OT-268), a create that must not hide the files already there, unmount releasing the device, a 24 MiB file read back through the block cache and read-ahead, and a listing that sees files created after its blocks were cached.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "storage"
+      ],
+      "timeout_seconds": 300,
+      "command": [
+        "/system/test/littlefs_unittests"
       ]
     },
     {
