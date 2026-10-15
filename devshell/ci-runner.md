@@ -77,6 +77,32 @@ listeners already bound it would succeed without spawning `soc_term`, but each
 probe consumes one `accept()` that the backend cannot tell apart from QEMU's own
 connection.
 
+The `board_serial` backend runs the same commands on a lab board's nebula shell
+instead of QEMU's. It does not boot anything: CI flashes the board with gz-ci
+and boots it first, holding the board lock (it-service `infra/board`), and the
+backend only attaches. Its `command` connects stdin and stdout to the console
+-- for the MT8668 board, `mt8668-serial` uses `ssh -T board-host board console
+--write`, which reads the lock token from the first line of stdin; the backend
+writes it there from the environment variable `token_env` names
+(`BOARD_LOCK_TOKEN`). Closing detaches and leaves the board running.
+
+The board's console needs what QEMU's does not: linenoise asks for the cursor
+position before every prompt and draws an 80-column line unless answered, so
+every query is answered with column 250 and a command is typed only at a
+prompt that got the width; the UART's 16-byte input buffer means typing a byte
+at a time (`type_gap_seconds`), after a Ctrl-U; a command line wider than 248
+columns fails rather than being typed; and the board holds output back while
+its CPUs idle, so while a command runs a quiet console is poked with a carriage
+return after `poke_after_seconds`.
+
+`--backend-map FROM=TO` runs the selected tests that use backend FROM on
+backend TO, so a suite runs unchanged on the board:
+
+```
+fx ci-run --suite venus_all --backend-map venus-serial=mt8668-serial \
+  --out-dir out/ci-mt8668 --junit
+```
+
 The `qemu_ssh`, `qemu_serial`, and `qemu_userboot` backends are carried over from
 the upstream runner unchanged. nebula's manifest does not use them, and their
 default image-manifest paths are still garnet-x64 shaped.

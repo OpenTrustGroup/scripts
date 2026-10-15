@@ -35,6 +35,24 @@
       "prompt": "$ ",
       "shutdown_command": "dm shutdown",
       "qemu_exit_timeout_seconds": 15
+    },
+    "mt8668-serial": {
+      "type": "board_serial",
+      "description": "The nebula shell on the MT8668 lab board's serial console, through the console hub on the board's host (it-service infra/board). The board must already run gz-ci, flashed and booted under the board lock; `ssh board-host board console --write` attaches to the console and reads the lock token from BOARD_LOCK_TOKEN. Use it with --backend-map venus-serial=mt8668-serial (OT-270).",
+      "command": [
+        "ssh",
+        "-T",
+        "board-host",
+        "board",
+        "console",
+        "--write"
+      ],
+      "token_env": "BOARD_LOCK_TOKEN",
+      "boot_timeout_seconds": 600,
+      "prompt_timeout_seconds": 60,
+      "prompt": "$ ",
+      "poke_after_seconds": 3,
+      "type_gap_seconds": 0.003
     }
   },
   "suites": {
@@ -45,12 +63,14 @@
         "ci.selftest.discovery",
         "ci.selftest.coverage_decode",
         "host.abi.zx_ir_selftest",
-        "host.abi.zx_layout_selftest"
+        "host.abi.zx_layout_selftest",
+        "ci.selftest.board_serial"
       ]
     },
     "venus_all": {
       "description": "Aggregates every nebula CI test for shard-based execution.",
       "members": [
+        "ci.selftest.board_serial",
         "ci.selftest.coverage_decode",
         "ci.selftest.discovery",
         "ci.selftest.python",
@@ -148,6 +168,16 @@
         "python3",
         "--version"
       ]
+    },
+    {
+      "id": "ci.selftest.board_serial",
+      "name": "CI board serial backend self-test",
+      "description": "Drives the board_serial backend and --backend-map against a fake MT8668 console: cursor-position queries and the wide-prompt handshake, Ctrl-U, output held until a poke, kernel log lines inside output, the 250-column limit, and a console that refuses a client without the board lock token.",
+      "command": [
+        "python3",
+        "scripts/devshell/tests/ci_run_board_serial_test.py"
+      ],
+      "timeout_seconds": 300
     },
     {
       "id": "ci.selftest.discovery",

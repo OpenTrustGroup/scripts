@@ -1091,6 +1091,18 @@ class SerialQemuBackend:
             self.read_available(min(0.2, max(0.0, deadline - time.time())))
         return self.process.poll() is not None
 
+    def sync_to_prompt(self, timeout_seconds):
+        # Re-sync to a clean, idle shell prompt before issuing the command.
+        # The serial console is shared across tests, and sending into a busy
+        # console drops the leading bytes of the command line (seen as a
+        # corrupted completion marker), so drain to a fresh prompt first.
+        sync_offset = len(self.serial_data)
+        self.send("\r")
+        self.wait_for_prompt(sync_offset, timeout_seconds)
+
+    def type_command(self, line):
+        self.send(line + "\r")
+
     def run_command(self, command, timeout_seconds):
         """Runs one command on the serial shell, booting the target if needed.
 
@@ -1100,14 +1112,7 @@ class SerialQemuBackend:
         self.command_offset, so a caller can still report what the target said.
         """
         self.start()
-        # Re-sync to a clean, idle shell prompt before issuing the command.
-        # The serial console is shared across tests, and sending into a busy
-        # console drops the leading bytes of the command line (seen as a
-        # corrupted completion marker), so drain to a fresh prompt first.
-        sync_offset = len(self.serial_data)
-        self.send("\r")
-        self.wait_for_prompt(sync_offset,
-                             int(self.config.get("prompt_timeout_seconds", 30)))
+        self.sync_to_prompt(int(self.config.get("prompt_timeout_seconds", 30)))
         offset = len(self.serial_data)
         self.command_offset = offset
         # Eight hex digits are unique enough within a run, and keep the
@@ -1136,7 +1141,7 @@ class SerialQemuBackend:
         # Save the command's exit status in a shell variable, so that the
         # echo cannot clobber it however the line is split.
         rc_var = "__ci_rc"
-        self.send("{}; {}=$?; echo {}${{{}}}\r".format(
+        self.type_command("{}; {}=$?; echo {}${{{}}}".format(
             self.serial_command_text(command), rc_var, marker, rc_var))
         self.wait_for_marker(saw_marker, timeout_seconds)
         return (int(match_holder[0].group(1)),
@@ -1403,6 +1408,200 @@ class VenusSerialBackend(SerialQemuBackend):
                 self.run_log.close()
 
 
+class BoardSerialBackend(SerialQemuBackend):
+    """The nebula shell on a lab board's serial console (OT-270).
+
+    The board is not started here: CI flashes and boots it first, holding the
+    board lock (infra/board in it-service), and this backend only types into
+    the console. "command" reaches the console -- typically
+    `ssh <board host> board console --write`, which reads the lock token as
+    its first line of stdin; the token comes from the environment variable
+    named by "token_env". Closing detaches; the board is left running.
+
+    The MT8668 console differs from QEMU's in ways the runner has to absorb
+    (all found on the board, OT-268):
+    - linenoise asks for the cursor position (DSR) before every prompt and
+      waits 250 ms for the reply; unanswered, it falls back to 80 columns and
+      redraws longer lines on every keystroke. Every query is answered with
+      column 250, and a command is typed only at a prompt that got the width.
+    - the UART takes input into a 16-byte buffer: typing is paced a byte at
+      a time, and Ctrl-U first clears anything a late reply left on the line.
+    - with the CPUs idle, output is held until some interrupt arrives, so a
+      silent console is poked with a carriage return while a command runs.
+    """
+
+    DSR = b"\x1b[6n"
+    CPR = "\x1b[1;250R"
+    WIDE_MARK = b"\x1b[999C"
+    KLOG = re.compile(rb"\(\d\)\[\d+\.\d+\][^\n]*\n")
+    LINE_LIMIT = 250
+
+    def __init__(self, name, config, fuchsia_dir, logs_dir):
+        super().__init__(name, config, fuchsia_dir, logs_dir)
+        self.dsr_answered = 0
+        self.dsr_scan = b""
+
+    def start(self):
+        if self.boot_failure:
+            raise self.boot_failure
+        if self.process:
+            return
+        command = self.config.get("command")
+        if not isinstance(command, list) or not command:
+            raise CiRunError("backend {}: command must be a non-empty list".format(self.name))
+        token_env = self.config.get("token_env", "BOARD_LOCK_TOKEN")
+        token = os.environ.get(token_env)
+        if not token:
+            self.boot_failure = BackendFailure(
+                STATUS_FAILED, "{} is not set: the board console needs the board lock "
+                "token".format(token_env))
+            raise self.boot_failure
+        self.serial_log = open(self.serial_log_path, "w", encoding="utf-8")
+        try:
+            self.process = subprocess.Popen(
+                [str(part) for part in command],
+                cwd=self.fuchsia_dir,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self.serial_log,
+                preexec_fn=os.setsid)
+            self.process.stdin.write((token + "\n").encode("ascii"))
+            self.process.stdin.flush()
+            self.sync_to_prompt(int(self.config.get("boot_timeout_seconds", 600)))
+        except (BackendFailure, OSError) as error:
+            if isinstance(error, BackendFailure):
+                self.boot_failure = error
+            else:
+                self.boot_failure = BackendFailure(
+                    STATUS_FAILED, "failed to attach to the board console: {}".format(error))
+            raise self.boot_failure
+
+    def send(self, text):
+        if not self.process or not self.process.stdin:
+            raise BackendFailure(STATUS_FAILED, "board console input is not available")
+        try:
+            self.process.stdin.write(text.encode("utf-8"))
+            self.process.stdin.flush()
+        except OSError as error:
+            raise BackendFailure(STATUS_FAILED, "board console input failed: {}".format(error))
+
+    def append_serial(self, chunk):
+        super().append_serial(chunk)
+        # A query can be split across reads; keep a short tail to find it.
+        scan = self.dsr_scan + chunk
+        count = scan.count(self.DSR)
+        if count:
+            for _ in range(count):
+                self.send(self.CPR)
+            self.dsr_answered += count
+            scan = scan[scan.rfind(self.DSR) + len(self.DSR):]
+        self.dsr_scan = scan[-(len(self.DSR) - 1):]
+
+    def clean(self, data):
+        return self.KLOG.sub(b"", data).replace(b"\r", b"")
+
+    def prompt_ready(self, seen):
+        """A prompt printed after the last cursor query."""
+        tail = self.clean(seen)
+        query = tail.rfind(self.DSR)
+        prompt = ensure_text(self.config.get("prompt", "$ ")).encode("utf-8")
+        return tail.find(prompt, query + len(self.DSR) if query >= 0 else 0) >= 0
+
+    def prompt_wide(self, seen):
+        """The last prompt's cycle got the width (linenoise moved to the margin)."""
+        tail = self.clean(seen)
+        prompt = ensure_text(self.config.get("prompt", "$ ")).encode("utf-8")
+        at = tail.rfind(prompt)
+        if at < 0:
+            return False
+        return self.WIDE_MARK in tail[tail.rfind(b"\n", 0, at) + 1:at]
+
+    def sync_to_prompt(self, timeout_seconds):
+        """Get to a fresh, wide prompt with nothing queued behind it.
+
+        Each round sends a newline and answers queries (append_serial) until
+        the console has been quiet for a moment after a prompt. A round that
+        ends without a wide prompt is retried: the newline that starts a round
+        can be read as part of a late reply.
+        """
+        deadline = time.time() + timeout_seconds
+        quiet = float(self.config.get("prompt_quiet_seconds", 0.6))
+        while time.time() < deadline:
+            offset = len(self.serial_data)
+            self.send("\r")
+            last = time.time()
+            size = offset
+            while time.time() - last < max(2.0, quiet) and time.time() < deadline:
+                if self.process.poll() is not None:
+                    self.drain_serial()
+                    raise BackendFailure(STATUS_FAILED,
+                                         "board console closed before the shell prompt")
+                self.read_available(0.1)
+                if len(self.serial_data) != size:
+                    size = len(self.serial_data)
+                    last = time.time()
+                    continue
+                seen = bytes(self.serial_data[offset:])
+                if self.prompt_ready(seen) and time.time() - last >= quiet:
+                    if self.prompt_wide(seen):
+                        return
+                    break
+        raise BackendFailure(STATUS_TIMEOUT, "timed out waiting for a board shell prompt")
+
+    def type_command(self, line):
+        if len(line) + 2 > self.LINE_LIMIT:  # the prompt takes two columns
+            raise BackendFailure(
+                STATUS_FAILED, "command line is {} characters; the board console takes "
+                "{}".format(len(line), self.LINE_LIMIT - 2))
+        gap = float(self.config.get("type_gap_seconds", 0.003))
+        for char in "\x15" + line + "\r":
+            self.send(char)
+            time.sleep(gap)
+
+    def wait_for_marker(self, predicate, timeout_seconds):
+        # Unlike QEMU, the board holds output back while its CPUs idle; a
+        # carriage return after a few quiet seconds releases it. The running
+        # test may read that newline, as it would a keypress.
+        poke = float(self.config.get("poke_after_seconds", 3.0))
+        deadline = time.time() + timeout_seconds
+        last = time.time()
+        size = len(self.serial_data)
+        while time.time() < deadline:
+            if predicate():
+                return
+            if self.process.poll() is not None:
+                self.drain_serial()
+                if predicate():
+                    return
+                raise BackendFailure(
+                    STATUS_FAILED, "board console closed before the command completion marker")
+            self.read_available(min(0.2, max(0.0, deadline - time.time())))
+            if len(self.serial_data) != size:
+                size = len(self.serial_data)
+                last = time.time()
+            elif time.time() - last >= poke:
+                self.send("\r")
+                last = time.time()
+        if predicate():
+            return
+        raise BackendFailure(STATUS_TIMEOUT,
+                             "timed out waiting for serial command completion marker")
+
+    def close(self):
+        if self.process and self.process.poll() is None:
+            try:
+                self.process.stdin.close()
+                self.process.wait(timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
+                    self.process.wait(timeout=5)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        if self.serial_log:
+            self.serial_log.close()
+
+
 class UserbootQemuBackend:
     def __init__(self, name, config, fuchsia_dir, logs_dir):
         self.name = name
@@ -1521,7 +1720,7 @@ def run_unsupported_test(test, logs_dir):
     stdout_path, stderr_path = test_paths(test, logs_dir)
     message = (
         "backend {} is not implemented; supported backend types are local, qemu_ssh, "
-        "qemu_serial, venus_serial, and qemu_userboot\n"
+        "qemu_serial, venus_serial, qemu_userboot, and board_serial\n"
     ).format(test["backend"])
     write_logs(stdout_path, stderr_path, "", message)
     return make_result(test, STATUS_UNSUPPORTED, 0.0, None, message.strip(),
@@ -1584,6 +1783,10 @@ def run_test_once(manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_b
     if backend_type == "qemu_userboot":
         qemu = UserbootQemuBackend(backend_name, backend, fuchsia_dir, logs_dir)
         return qemu.run_test(test)
+    if backend_type == "board_serial":
+        board = serial_backends.setdefault(
+            backend_name, BoardSerialBackend(backend_name, backend, fuchsia_dir, logs_dir))
+        return board.run_test(test)
     return run_unsupported_test(test, logs_dir)
 
 
@@ -1862,7 +2065,28 @@ def parse_args(argv):
                         help="write JUnit XML to <out-dir>/junit.xml")
     parser.add_argument("--junit-output",
                         help="write JUnit XML to this path relative to <out-dir>")
+    parser.add_argument("--backend-map", action="append", default=[], metavar="FROM=TO",
+                        help="run the selected tests that use backend FROM on backend TO "
+                             "instead, e.g. venus-serial=mt8668-serial to run venus_all "
+                             "on the lab board (repeatable)")
     return parser.parse_args(argv)
+
+
+def apply_backend_map(manifest, tests, specs):
+    """Retarget tests from one backend to another, both named in the manifest."""
+    mapping = {}
+    for spec in specs:
+        source, sep, target = spec.partition("=")
+        if not sep or not source or not target:
+            raise CiRunError("--backend-map {!r}: expected FROM=TO".format(spec))
+        for name in (source, target):
+            if name not in manifest["backends"]:
+                raise CiRunError("--backend-map {!r}: unknown backend {}".format(spec, name))
+        mapping[source] = target
+    for test in tests:
+        if test.get("backend") in mapping:
+            test["backend"] = mapping[test["backend"]]
+    return tests
 
 
 def main(argv):
@@ -1890,6 +2114,7 @@ def main(argv):
         return 0
 
     tests = resolve_selection(manifest, args.suite, args.test, args.shard)
+    tests = apply_backend_map(manifest, tests, args.backend_map)
     # A test tagged with required_arch is only required on those target arches.
     # For example the guest virtualization test needs nested virtualization,
     # which only works on the arm64 EL2 target here, so it is required on arm64
