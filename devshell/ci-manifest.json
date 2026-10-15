@@ -90,6 +90,7 @@
         "target.guest.zenoh_vsock_2vm_e2e",
         "target.guest.zenoh_vsock_e2e",
         "target.guest.zenoh_vsock_stress",
+        "target.fxfs_mount",
         "target.littlefs",
         "target.machina.virtio_vsock",
         "target.rust.async_utils",
@@ -670,6 +671,21 @@
       "timeout_seconds": 180,
       "command": [
         "/system/test/vmm_integration_tests"
+      ]
+    },
+    {
+      "id": "target.fxfs_mount",
+      "name": "fxfs through fdio, across an unmount",
+      "description": "Mounts the fxfs server on a ramdisk through fs-management, as fshost mounts /data, writes files through the 2018 fdio, closes them and unmounts at once, then checks size and contents after a remount. A legacy close that did not reach fxfs left a 33 MB file as 16 MiB on the MT8668 board and a 24 MiB one as 0 bytes on QEMU (OT-290).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "storage"
+      ],
+      "timeout_seconds": 600,
+      "command": [
+        "/system/test/fxfs_mount_unittests"
       ]
     },
     {
