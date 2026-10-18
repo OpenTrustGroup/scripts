@@ -239,7 +239,7 @@
     },
     {
       "id": "target.serial.true",
-      "name": "QEMU serial target command smoke",
+      "name": "HEE serial target command smoke",
       "description": "Verifies that venus boots and the HEE serial console can execute a target command.",
       "backend": "venus-serial",
       "environment": "guest",
