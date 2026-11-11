@@ -378,7 +378,8 @@ launch_qemu() {
     fi
 
     cmd="${qemu_dir}/qemu-system-aarch64 \
-      -cpu ${CPU_MODEL} -machine virt,secure=on,virtualization=true \
+      -cpu ${CPU_MODEL},sve=on,sve2048=on \
+      -machine virt,secure=on,virtualization=true \
       -machine gic_version=${QEMU_GIC_VERSION} \
       -machine hee_ram_size=${QEMU_HEE_RAM} \
       -machine guest_ram_size=${QEMU_GUEST_RAM} \
