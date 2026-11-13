@@ -64,13 +64,15 @@
         "ci.selftest.coverage_decode",
         "host.abi.zx_ir_selftest",
         "host.abi.zx_layout_selftest",
-        "ci.selftest.board_serial"
+        "ci.selftest.board_serial",
+        "ci.selftest.serial"
       ]
     },
     "venus_all": {
       "description": "Aggregates every nebula CI test for shard-based execution.",
       "members": [
         "ci.selftest.board_serial",
+        "ci.selftest.serial",
         "ci.selftest.coverage_decode",
         "ci.selftest.discovery",
         "ci.selftest.python",
@@ -180,6 +182,16 @@
       "command": [
         "python3",
         "scripts/devshell/tests/ci_run_board_serial_test.py"
+      ],
+      "timeout_seconds": 300
+    },
+    {
+      "id": "ci.selftest.serial",
+      "name": "CI serial backend self-test",
+      "description": "Drives the serial backend against a fake guest whose shell runs each command in the foreground: a test that overruns its timeout gets the guest killed, and the next test boots a fresh one instead of failing for want of a prompt, at most max_restarts times; a boot that timed out is not retried; with restart_on_timeout off the console stays taken.",
+      "command": [
+        "python3",
+        "scripts/devshell/tests/ci_run_serial_test.py"
       ],
       "timeout_seconds": 300
     },

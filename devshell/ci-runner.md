@@ -53,6 +53,18 @@ nothing reads them and a full socket buffer would eventually stall QEMU's
 emulation thread. Completion is detected by injecting a per-command marker,
 which is re-sent if the console goes idle without it appearing.
 
+The HEE shell runs each command in its foreground and the console takes no
+interrupt, so a test that overruns its `timeout_seconds` keeps the console for
+good. The backend then kills the guest, and the next test boots a fresh one,
+which takes seconds; without that, every later test failed for want of a
+prompt, which read as a wedged target. All boots write to the same log files.
+After `"max_restarts"` replacements (default 3) the guest is kept, so a guest
+that hangs on every command costs each later test a prompt timeout rather than
+a boot and its whole timeout. `"restart_on_timeout": false` in a backend config
+turns restarts off. The
+`board_serial` backend never restarts, since CI, not the backend, boots the
+board.
+
 The backend's `run_args` are `["-H", "-z", "-9"]`, and both `-z` and `-9` are
 required to reach a shell at all:
 

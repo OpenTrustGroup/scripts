@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+"""Self-test for the serial-console backend of ci_run.py.
+
+Runs SerialQemuBackend against a fake guest instead of QEMU: a small shell on
+stdin/stdout that runs each command in the foreground, as the HEE shell does,
+and has a command that never returns. A test that overruns its timeout keeps
+the real console for good, so the backend kills the guest and the next test
+boots another one. The script exits non-zero on the first failure so it can
+run as a host test under `fx ci-run --suite host_smoke`. With --fake-guest it
+is the fake guest itself, started through a fake `fx run`.
+"""
+
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+
+sys.path.insert(
+    0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib")))
+
+import ci_run  # noqa: E402  (path is configured above)
+
+
+def fake_guest():
+    def out(text):
+        os.write(1, text.encode("utf-8"))
+
+    def expand(text, rc, variables):
+        text = re.sub(r"\$\{(\w+)\}", lambda m: variables.get(m.group(1), ""), text)
+        return text.replace("$?", str(rc))
+
+    if "--silent" in sys.argv:
+        # A guest whose boot never reaches a prompt.
+        while os.read(0, 1):
+            pass
+        return 0
+    out("fake guest booting\r\n$ ")
+    rc = 0
+    variables = {}
+    line = b""
+    while True:
+        byte = os.read(0, 1)
+        if not byte:
+            return 0
+        if byte not in (b"\r", b"\n"):
+            line += byte
+            continue
+        text, line = line.decode("utf-8").strip(), b""
+        for part in (p.strip() for p in text.split(";")):
+            words = part.split()
+            if not words:
+                continue
+            assign = re.match(r"(\w+)=\$\?$", part)
+            if assign:
+                variables[assign.group(1)] = str(rc)
+            elif part == "dm shutdown":
+                return 0
+            elif words[0] == "echo":
+                out(expand(part[len("echo "):], rc, variables) + "\r\n")
+                rc = 0
+            elif words[0] == "say":
+                out(" ".join(words[1:]) + "\r\n")
+                rc = 0
+            elif words[0] == "exit_with":
+                rc = int(words[1])
+            elif words[0] == "hang":
+                # Holds the console, as a test that never finishes does: input
+                # typed now is never read by the shell.
+                while True:
+                    time.sleep(60)
+            else:
+                out("sh: {}: not found\r\n".format(words[0]))
+                rc = 127
+        out("$ ")
+
+
+CONFIG = {
+    "run_args": [],
+    "boot_timeout_seconds": 10,
+    "prompt_timeout_seconds": 3,
+    "qemu_exit_timeout_seconds": 2,
+}
+
+
+def check(failures, condition, message):
+    if not condition:
+        failures.append(message)
+        print("FAIL: {}".format(message))
+
+
+def make_tree(root):
+    fuchsia_dir = os.path.join(root, "fuchsia")
+    os.makedirs(os.path.join(fuchsia_dir, "scripts"))
+    fx = os.path.join(fuchsia_dir, "scripts", "fx")
+    with open(fx, "w") as fx_file:
+        # The backend runs `fx run ARGS`; start the fake guest instead.
+        fx_file.write("#!/bin/sh\nexec {} {} --fake-guest \"$@\"\n".format(
+            sys.executable, os.path.abspath(__file__)))
+    os.chmod(fx, 0o755)
+    return fuchsia_dir
+
+
+def make_test(test_id, command, timeout_seconds):
+    return {"id": test_id, "backend": "serial-qemu", "parser": "exitcode",
+            "command": command, "timeout_seconds": timeout_seconds}
+
+
+def new_backend(root, fuchsia_dir, name, **config):
+    logs_dir = os.path.join(root, name, "logs")
+    os.makedirs(logs_dir)
+    return ci_run.SerialQemuBackend("serial-qemu", dict(CONFIG, **config), fuchsia_dir,
+                                    logs_dir)
+
+
+def read(path):
+    with open(path) as handle:
+        return handle.read()
+
+
+def check_normal(root, fuchsia_dir, failures):
+    backend = new_backend(root, fuchsia_dir, "normal")
+    try:
+        passed = backend.run_test(make_test("t.pass", "say hello", 10))
+        failed = backend.run_test(make_test("t.fail", "exit_with 3", 10))
+    finally:
+        backend.close()
+    check(failures, passed["status"] == ci_run.STATUS_PASSED,
+          "normal: passing command reported {}".format(passed["status"]))
+    check(failures, failed["status"] == ci_run.STATUS_FAILED and failed["exit_code"] == 3,
+          "normal: exit status 3 reported as {} / {}".format(
+              failed["status"], failed["exit_code"]))
+    check(failures, backend.restarts == 0, "normal: the guest was restarted")
+
+
+def check_timeout_restarts_guest(root, fuchsia_dir, failures):
+    backend = new_backend(root, fuchsia_dir, "restart")
+    try:
+        hung = backend.run_test(make_test("t.hang", "hang", 2))
+        after = backend.run_test(make_test("t.after", "say after", 10))
+    finally:
+        backend.close()
+    check(failures, hung["status"] == ci_run.STATUS_TIMEOUT,
+          "restart: the hung test reported {}".format(hung["status"]))
+    check(failures, after["status"] == ci_run.STATUS_PASSED,
+          "restart: the test after a timeout reported {} / {}".format(
+              after["status"], after["failure_reason"]))
+    check(failures, backend.restarts == 1,
+          "restart: the guest was restarted {} times".format(backend.restarts))
+    serial = read(os.path.join(root, "restart", "logs", "serial-qemu.serial.log"))
+    check(failures, serial.count("fake guest booting") == 2,
+          "restart: the serial log does not keep both boots")
+    check(failures, serial.count(ci_run.SerialQemuBackend.RESTART_NOTE.strip()) == 1,
+          "restart: the serial log does not mark where the old guest ends")
+    # The new guest's console starts empty, so its boot waited for a prompt of
+    # its own and the next test's output holds nothing from the old guest.
+    check(failures, bytes(backend.serial_data).count(b"fake guest booting") == 1,
+          "restart: the console kept the old guest's output")
+    after_stdout = read(os.path.join(root, "restart", after["stdout"]))
+    check(failures, "fake guest booting" not in after_stdout and "hang" not in after_stdout,
+          "restart: the test after a timeout reports the old guest's output")
+
+
+class NoRestartBackend(ci_run.SerialQemuBackend):
+    # Like the lab board, it cannot replace its target. Its close() takes no
+    # shutdown argument, so a restart attempted anyway fails the test.
+    RESTART_ON_TIMEOUT = False
+
+    def close(self):
+        super().close()
+
+
+def check_config_cannot_force_restart(root, fuchsia_dir, failures):
+    logs_dir = os.path.join(root, "forced", "logs")
+    os.makedirs(logs_dir)
+    backend = NoRestartBackend("serial-qemu", dict(CONFIG, restart_on_timeout=True),
+                               fuchsia_dir, logs_dir)
+    try:
+        hung = backend.run_test(make_test("t.hang", "hang", 2))
+    finally:
+        backend.close()
+    check(failures, hung["status"] == ci_run.STATUS_TIMEOUT and backend.restarts == 0,
+          "forced: a backend that cannot restart reported {} after {} restarts".format(
+              hung["status"], backend.restarts))
+
+
+def check_restarts_are_capped(root, fuchsia_dir, failures):
+    # A guest that hangs on every command is replaced only max_restarts times.
+    backend = new_backend(root, fuchsia_dir, "capped", max_restarts=1)
+    try:
+        results = [backend.run_test(make_test("t.hang{}".format(i), "hang", 2))
+                   for i in range(3)]
+    finally:
+        backend.close()
+    check(failures, all(r["status"] == ci_run.STATUS_TIMEOUT for r in results),
+          "capped: a hung test reported {}".format([r["status"] for r in results]))
+    check(failures, backend.restarts == 1,
+          "capped: the guest was restarted {} times, not once".format(backend.restarts))
+
+
+def check_timeout_without_restart(root, fuchsia_dir, failures):
+    # With restarts off, as on a lab board, the console stays taken.
+    backend = new_backend(root, fuchsia_dir, "norestart", restart_on_timeout=False)
+    try:
+        hung = backend.run_test(make_test("t.hang", "hang", 2))
+        after = backend.run_test(make_test("t.after", "say after", 10))
+    finally:
+        backend.close()
+    check(failures, hung["status"] == ci_run.STATUS_TIMEOUT,
+          "norestart: the hung test reported {}".format(hung["status"]))
+    check(failures, after["status"] == ci_run.STATUS_TIMEOUT and backend.restarts == 0,
+          "norestart: the test after a timeout reported {} after {} restarts".format(
+              after["status"], backend.restarts))
+
+
+def check_boot_timeout_does_not_restart(root, fuchsia_dir, failures):
+    # A boot that timed out is cached: the next test fails at once instead of
+    # booting another guest that would time out too.
+    backend = new_backend(root, fuchsia_dir, "noboot", run_args=["--silent"],
+                          boot_timeout_seconds=2)
+    try:
+        first = backend.run_test(make_test("t.first", "say first", 10))
+        second = backend.run_test(make_test("t.second", "say second", 10))
+    finally:
+        backend.close()
+    check(failures, first["status"] != ci_run.STATUS_PASSED and
+          second["status"] != ci_run.STATUS_PASSED,
+          "noboot: a guest that never booted passed a test")
+    check(failures, backend.restarts == 0,
+          "noboot: a boot timeout restarted the guest {} times".format(backend.restarts))
+    check(failures, second["duration_seconds"] < 1,
+          "noboot: the second test took {:.1f} s instead of failing at once".format(
+              second["duration_seconds"]))
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--fake-guest":
+        return fake_guest()
+    root = tempfile.mkdtemp(prefix="ci_run_serial_test_")
+    failures = []
+    try:
+        fuchsia_dir = make_tree(root)
+        check_normal(root, fuchsia_dir, failures)
+        check_timeout_restarts_guest(root, fuchsia_dir, failures)
+        check_timeout_without_restart(root, fuchsia_dir, failures)
+        check_restarts_are_capped(root, fuchsia_dir, failures)
+        check_config_cannot_force_restart(root, fuchsia_dir, failures)
+        check_boot_timeout_does_not_restart(root, fuchsia_dir, failures)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    if failures:
+        print("{} failure(s)".format(len(failures)))
+        return 1
+    print("ci_run serial backend self-test passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

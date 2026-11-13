@@ -954,6 +954,19 @@ class QemuSshBackend:
 
 
 class SerialQemuBackend:
+    # Whether a test that times out costs the guest. The shell runs each test
+    # in its foreground and the HEE console takes no interrupt, so a test that
+    # overruns its timeout keeps the console, and without a reboot every later
+    # test fails for want of a prompt. A guest that boots in seconds is cheaper
+    # to replace than that. A backend config can turn this off with
+    # "restart_on_timeout": false, but cannot turn it on for a backend that
+    # cannot replace its target. After "max_restarts" replacements (default
+    # 3) the guest is kept, as without restarts: a guest that hangs on every
+    # command would otherwise cost each later test a boot and its whole
+    # timeout instead of a prompt timeout.
+    RESTART_ON_TIMEOUT = True
+    DEFAULT_MAX_RESTARTS = 3
+
     def __init__(self, name, config, fuchsia_dir, logs_dir):
         self.name = name
         self.config = config
@@ -965,6 +978,7 @@ class SerialQemuBackend:
         self.serial_log_path = os.path.join(logs_dir, "{}.serial.log".format(sanitize_id(name)))
         self.boot_failure = None
         self.command_offset = 0
+        self.restarts = 0
 
     def fx(self):
         return os.path.join(self.fuchsia_dir, "scripts", "fx")
@@ -976,7 +990,7 @@ class SerialQemuBackend:
             return
         run_args = [str(arg) for arg in self.config.get("run_args", ["-k"])]
         run_args = drop_kvm_for_foreign_arch(run_args, self.fuchsia_dir)
-        self.serial_log = open(self.serial_log_path, "w", encoding="utf-8")
+        self.serial_log = open(self.serial_log_path, self.log_mode(), encoding="utf-8")
         cmd = [self.fx(), "run"] + run_args
         try:
             self.process = subprocess.Popen(
@@ -997,6 +1011,42 @@ class SerialQemuBackend:
                 self.boot_failure = BackendFailure(
                     STATUS_FAILED, "failed to launch QEMU serial console: {}".format(error))
             raise self.boot_failure
+
+    def log_mode(self):
+        # A guest started again after a timeout writes on after the logs of
+        # the one it replaces.
+        return "a" if self.restarts else "w"
+
+    RESTART_NOTE = "\n[ci-run: a test timed out; killing the guest, the next test boots another]\n"
+
+    def note_restart(self):
+        """Marks in the guest's logs where the old guest ends."""
+        if self.serial_log:
+            self.serial_log.write(self.RESTART_NOTE)
+            self.serial_log.flush()
+
+    def may_restart(self):
+        return (self.RESTART_ON_TIMEOUT and self.config.get("restart_on_timeout", True) and
+                self.restarts < int(self.config.get("max_restarts",
+                                                    self.DEFAULT_MAX_RESTARTS)))
+
+    def restart_after_timeout(self):
+        """Kills the guest so that the next test boots a fresh one."""
+        # Keep what the guest said up to now, before its output is cut off.
+        try:
+            self.drain_serial()
+        except (BackendFailure, OSError):
+            pass
+        self.note_restart()
+        self.close(shutdown=False)
+        self.process = None
+        self.restarts += 1
+        # The serial log already holds everything the old guest said. Drop it
+        # here, so that the next boot waits for a prompt of its own rather than
+        # matching one the old guest printed, and a failed boot reports only
+        # what the new guest said.
+        self.serial_data = bytearray()
+        self.command_offset = 0
 
     def serial_command_text(self, command):
         if isinstance(command, list):
@@ -1158,12 +1208,27 @@ class SerialQemuBackend:
             exit_code, output = self.run_command(
                 test["command"], int(test.get("timeout_seconds", 30)))
         except BackendFailure as error:
+            if error.status == STATUS_TIMEOUT and self.process:
+                # What the guest said last, often where it hung, belongs in
+                # this test's own log too.
+                try:
+                    self.drain_serial()
+                except (BackendFailure, OSError):
+                    pass
             output = clean_text(bytes(self.serial_data[self.command_offset:])) \
                 if self.command_offset else clean_text(bytes(self.serial_data))
             stderr = error.reason + "\n"
             exit_code = 124 if error.status == STATUS_TIMEOUT else exit_code
+            # The test's time ends here, not after the guest is killed.
+            duration = time.time() - start
+            # Only a command that overran costs the guest. A boot that timed out
+            # is cached in boot_failure and fails every later test anyway.
+            if (error.status == STATUS_TIMEOUT and self.process and
+                    self.boot_failure is None and self.may_restart()):
+                self.restart_after_timeout()
+                stderr += "the guest was killed; the next test boots another\n"
             write_logs(stdout_path, stderr_path, output, stderr)
-            return make_result(test, error.status, time.time() - start, exit_code, error.reason,
+            return make_result(test, error.status, duration, exit_code, error.reason,
                                stdout_path, stderr_path, self.logs_dir, self.extra_logs())
 
         status, failure_reason, cases = parse_result(
@@ -1181,34 +1246,52 @@ class SerialQemuBackend:
             "serial_log": os.path.relpath(self.serial_log_path, os.path.dirname(self.logs_dir)),
         }
 
-    def close(self):
+    def close(self, shutdown=True):
         if not self.process:
             if self.serial_log:
                 self.serial_log.close()
             return
         if self.process.poll() is None:
-            shutdown = self.serial_command_text(self.config.get("shutdown_command", "dm shutdown"))
-            try:
-                self.send("{}\r".format(shutdown))
-                if not self.wait_for_exit(int(self.config.get("qemu_exit_timeout_seconds", 15))):
-                    os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
-                    try:
-                        self.process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(os.getpgid(self.process.pid), signal.SIGKILL)
-                        self.process.wait(timeout=5)
-            except (BackendFailure, OSError, subprocess.SubprocessError):
+            # A shell busy with a test would only queue the shutdown command,
+            # so a guest being replaced after a timeout is killed outright.
+            exited = False
+            if shutdown:
+                shutdown_command = self.serial_command_text(
+                    self.config.get("shutdown_command", "dm shutdown"))
                 try:
-                    os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
-                    try:
-                        self.process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(os.getpgid(self.process.pid), signal.SIGKILL)
-                        self.process.wait(timeout=5)
-                except OSError:
+                    self.send("{}\r".format(shutdown_command))
+                    exited = self.wait_for_exit(
+                        int(self.config.get("qemu_exit_timeout_seconds", 15)))
+                except (BackendFailure, OSError, subprocess.SubprocessError):
                     pass
+            if not exited:
+                self.kill_process_group()
         if self.serial_log:
             self.serial_log.close()
+
+    def kill_process_group(self):
+        # The leader is fx's shell; QEMU is a member of its group and may
+        # outlive it, so wait for the whole group to go, not just the leader.
+        try:
+            pgid = os.getpgid(self.process.pid)
+        except OSError:
+            return
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(pgid, sig)
+            except OSError:
+                pass
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                try:
+                    self.process.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    continue
+                try:
+                    os.killpg(pgid, 0)
+                except OSError:
+                    return
+                time.sleep(0.1)
 
 
 class VenusSerialBackend(SerialQemuBackend):
@@ -1309,10 +1392,11 @@ class VenusSerialBackend(SerialQemuBackend):
         boot_timeout = int(self.config.get("boot_timeout_seconds", 600))
         try:
             self.bind_ports()
-            self.serial_log = open(self.serial_log_path, "w", encoding="utf-8")
+            self.closed_worlds = set()
+            self.serial_log = open(self.serial_log_path, self.log_mode(), encoding="utf-8")
             for world, path in self.world_log_paths.items():
-                self.world_logs[world] = open(path, "w", encoding="utf-8")
-            self.run_log = open(self.run_log_path, "w", encoding="utf-8")
+                self.world_logs[world] = open(path, self.log_mode(), encoding="utf-8")
+            self.run_log = open(self.run_log_path, self.log_mode(), encoding="utf-8")
             cmd = [self.fx(), "run-venus"] + self.run_args()
             self.process = subprocess.Popen(
                 cmd,
@@ -1392,9 +1476,16 @@ class VenusSerialBackend(SerialQemuBackend):
             extra["{}_log".format(world)] = os.path.relpath(path, logs_root)
         return extra
 
-    def close(self):
+    def note_restart(self):
+        SerialQemuBackend.note_restart(self)
+        for log in list(self.world_logs.values()) + [self.run_log]:
+            if log and not log.closed:
+                log.write(self.RESTART_NOTE)
+                log.flush()
+
+    def close(self, shutdown=True):
         try:
-            SerialQemuBackend.close(self)
+            SerialQemuBackend.close(self, shutdown)
         finally:
             self.close_listeners()
             for world in list(self.sockets):
@@ -1435,6 +1526,10 @@ class BoardSerialBackend(SerialQemuBackend):
     WIDE_MARK = b"\x1b[999C"
     KLOG = re.compile(rb"\(\d\)\[\d+\.\d+\][^\n]*\n")
     LINE_LIMIT = 250
+
+    # CI flashes and boots the board, not this backend, so it cannot replace
+    # a board whose console a test has taken.
+    RESTART_ON_TIMEOUT = False
 
     def __init__(self, name, config, fuchsia_dir, logs_dir):
         super().__init__(name, config, fuchsia_dir, logs_dir)
@@ -1587,7 +1682,9 @@ class BoardSerialBackend(SerialQemuBackend):
         raise BackendFailure(STATUS_TIMEOUT,
                              "timed out waiting for serial command completion marker")
 
-    def close(self):
+    def close(self, shutdown=True):
+        # Never asked to replace the board (RESTART_ON_TIMEOUT), so shutdown
+        # only matches the signature of the backend it extends.
         if self.process and self.process.poll() is None:
             try:
                 self.process.stdin.close()
