@@ -752,6 +752,11 @@ def built_crates(root, out_dir):
     # ninja builds every output, so every crate counts.
     crates = default_reachable(crates, graph, defaults)
     deps = ninja_deps(root, out_dir, [c[0] for c in crates])
+    # ninja keys its deps log by the canonical path: the log records a crate
+    # built at the out dir's root, which gn names ./name, as name.
+    for output, _, _ in crates:
+        if output not in deps and os.path.normpath(output) in deps:
+            deps[output] = deps[os.path.normpath(output)]
     return [(output, src, sorted(sources | deps[output]) if output in deps else None)
             for output, src, sources in crates]
 
