@@ -127,6 +127,7 @@ readonly EARLYCON_VIRT_UART="earlycon=pl011,0xffff32000 console=vmlog-sink0 "
 #QEMU_EXTRA_ARGS="${QEMU_EXTRA_ARGS} -d guest_errors" # Show error messages when accessing registers
 
 CMDLINE=""
+HEE_CMDLINE=""
 
 # Add entropy to the kernel
 CMDLINE+="kernel.entropy-mixin=$(head -c 32 /dev/urandom | shasum -a 256 | awk '{ print $1 }') "
@@ -169,6 +170,10 @@ usage() {
   printf '                freeze the CPU at startup. The caller is expected to\n'
   printf '                already be listening on the HEE/TEE/REE serial ports.\n'
   printf '  -i {image path} specify an image to be attached as SCSI disk\n'
+  printf '  -K {arg}      add an argument to the HEE kernel command line only; may\n'
+  printf '                be given more than once (e.g. -K userboot=bin/core-tests).\n'
+  printf '                It goes in a copy of the HEE image, not in QEMU -append,\n'
+  printf '                which the TEE kernel reads too.\n'
   printf '  -m            enable QEMU host file-sharing via 9p.\n'
   printf '  -n            enable QEMU networking via tun/tap.\n'
   printf '  -o            configure HEE RAM in MBs. (default: '${QEMU_HEE_RAM}' MiB)\n'
@@ -188,7 +193,7 @@ usage() {
   printf '  -u            booting Android system (if A-HYP mode, SOS will be Android)\n'
 }
 
-while getopts "ac:C:dDeg:Hi:j:l:m:no:p:q:rs:tT2:9xyzu" opt; do
+while getopts "ac:C:dDeg:Hi:j:K:l:m:no:p:q:rs:tT2:9xyzu" opt; do
   case "${opt}" in
     a)
       CMDLINE+="aslr.disable=true "
@@ -220,6 +225,9 @@ while getopts "ac:C:dDeg:Hi:j:l:m:no:p:q:rs:tT2:9xyzu" opt; do
       ;;
     i)
       QEMU_SCSI_IMAGE="${OPTARG}"
+      ;;
+    K)
+      HEE_CMDLINE+="${OPTARG} "
       ;;
     l)
       QEMU_LITTLEFS_IMAGE="${OPTARG}"
@@ -328,6 +336,28 @@ wait-for-ports() {
   while ! nc -z 127.0.0.1 ${1} || ! nc -z 127.0.0.1 ${2} || ! nc -z 127.0.0.1 ${3}; do sleep 1; done
 }
 
+# Arguments for the HEE kernel alone (-K). QEMU's -append reaches every world's
+# kernel through the device tree, so a TEE kernel would also act on, say,
+# userboot=bin/core-tests, and halt the boot before the HEE starts. Instead,
+# copy the HEE image and add the arguments to it as a bootdata command line
+# item, which only the HEE kernel reads. The image is the boot shim padded to
+# 64 KiB, then a bootdata container; mkbootfs re-emits the container's items
+# and appends the new one.
+add_hee_cmdline() {
+  [[ -n "${HEE_CMDLINE}" ]] || return 0
+  local mkbootfs="${ZIRCON_TOOLS_DIR}/mkbootfs"
+  local src="${QEMU_ZIRCON_KERNEL_PATH}"
+  local dir="${FUCHSIA_BUILD_DIR}/run-venus-cmdline"
+  mkdir -p "${dir}"
+  head -c 65536 "${src}" > "${dir}/shim.bin"
+  tail -c +65537 "${src}" > "${dir}/bootdata.bin"
+  printf '%s\n' "${HEE_CMDLINE}" > "${dir}/cmdline.txt"
+  "${mkbootfs}" -o "${dir}/hee.bin" --header "${dir}/shim.bin" \
+    --header-align 65536 "${dir}/bootdata.bin" -C "${dir}/cmdline.txt"
+  rm -f "${dir}/shim.bin" "${dir}/bootdata.bin"
+  QEMU_ZIRCON_KERNEL_PATH="${dir}/hee.bin"
+}
+
 relink_atf_images() {
   # relink images. link to correct(debug/release) path.
 # Any venus project needs the relink, not just venus-hee/venus-tee: without it
@@ -362,6 +392,7 @@ fi
 launch_qemu() {
   cd ${ATF_BUILDROOT}/images/
 
+  add_hee_cmdline
   relink_atf_images
 
   for JOB in $(seq 0 $((${EXPECT_JOBS}-1))); do
