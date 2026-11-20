@@ -126,6 +126,7 @@
         "target.rust.fuchsia_syslog",
         "target.rust.fxfs",
         "target.rust.interval_tree",
+        "target.rust.key_manager",
         "target.rust.remote_block_device",
         "target.rust.tokio_runtime_spike",
         "target.rust.vfs_lib",
@@ -679,6 +680,21 @@
       "timeout_seconds": 240,
       "command": [
         "/system/test/rust/zenoh_util_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.key_manager",
+      "name": "key_manager crate unit tests",
+      "description": "Runs the Key Manager core unit tests on target: same-round VMs get the same AES-256-GCM key, the policy refuses unpermitted operations and purposes, forged or tampered requests and responses are rejected, and closed rounds stop provisioning (SDT-7).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-modern"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/key_manager_lib_test"
       ]
     },
     {
