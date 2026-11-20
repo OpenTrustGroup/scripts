@@ -107,6 +107,21 @@ The `qemu_ssh`, `qemu_serial`, and `qemu_userboot` backends are carried over fro
 the upstream runner unchanged. nebula's manifest does not use them, and their
 default image-manifest paths are still garnet-x64 shaped.
 
+The kernel is meant to be switchable off its user pager at build time, and to
+behave without it as it did before the pager port. Here that kernel is the
+venus-hee Zircon project, which ships, while the CI image builds venus-ci, which
+has the pager. `zircon.pager_off` runs `lib/pager_off_gate.py`, which builds
+only the venus-hee kernel, debug and release, against the host tools the CI
+build made: it compiles, which checks that `vm_page` keeps its pre-pager size
+and field offsets; its configuration must not define `WITH_USER_PAGER` while
+venus-ci's does; it must have none of the pager dispatcher, evictor or scanner,
+but keep every `zx_pager_*` entry point of `syscalls.abigen` as a stub. A
+Zircon whose venus-ci has no user pager either, such as GRT's, has nothing to
+switch off: the gate skips there. It does not boot the kernel, which here needs
+the full venus image. It builds under `out/pager-off-gate/`, apart from any
+venus-hee product build, keeps its logs there, and a failed build prints its
+compiler error lines.
+
 Two host gates check that the Rust code this build links agrees with this 2018
 kernel. Modern Rust, both the prebuilt std and vendored crates, spells some
 syscalls, structs and constants differently from this kernel under the same

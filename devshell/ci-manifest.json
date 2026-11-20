@@ -125,7 +125,8 @@
         "target.vmm.virtio_integration",
         "target.zircon.core",
         "target.zircon.debugger",
-        "zircon.kernel.all"
+        "zircon.kernel.all",
+        "zircon.pager_off"
       ],
       "shards": {
         "host": {
@@ -876,6 +877,17 @@
         "ut",
         "all"
       ]
+    },
+    {
+      "id": "zircon.pager_off",
+      "name": "Zircon without the user pager",
+      "description": "Builds the venus-hee kernel, which has no user pager, in its debug and release variants against the CI build's host tools, and checks each: it compiles, which checks vm_page's pre-pager layout through page.h's static_asserts; its configuration does not define WITH_USER_PAGER while venus-ci's does; it has none of the pager dispatcher, evictor or scanner but every zx_pager_* entry point of syscalls.abigen as a stub. It skips (exit 77) when venus-ci has no user pager either, as in GRT's Zircon. It does not boot the kernel; it builds under out/pager-off-gate/, apart from any venus-hee product build, and keeps its logs there.",
+      "command": [
+        "python3",
+        "scripts/devshell/lib/pager_off_gate.py"
+      ],
+      "timeout_seconds": 1800,
+      "skip_exit_code": 77
     },
     {
       "id": "target.asan.c.bounds",
