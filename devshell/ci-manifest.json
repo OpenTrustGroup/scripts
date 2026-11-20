@@ -120,6 +120,7 @@
         "target.rust.debug",
         "target.rust.fdio",
         "target.rust.fidl",
+        "target.rust.fl_model",
         "target.rust.fuchsia_async",
         "target.rust.fuchsia_component",
         "target.rust.fuchsia_component_servicefs",
@@ -715,6 +716,21 @@
       ]
     },
     {
+      "id": "target.rust.fl_model",
+      "name": "fl_model crate unit tests",
+      "description": "Runs the federated-learning model crate's unit tests on target: the lora8 LoRA adapter's loss falls over three rounds of training and averaging, and a malformed or non-finite parameter blob is refused.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "rust-modern"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/rust/fl_model_lib_test"
+      ]
+    },
+    {
       "id": "target.rust.virtio_vsock",
       "name": "virtio_vsock device unit tests",
       "description": "Runs the out-of-process virtio_vsock device's own unit tests on target: the connection state machines, the port allocator and the wire format, none of which need a guest or the vmm.",
@@ -898,7 +914,7 @@
     {
       "id": "target.guest.fl_encrypted_round",
       "name": "encrypted federated-learning round between two guests",
-      "description": "Boots the tbox and tbox2 Linux guests, one after the other, as the edge and the aggregator, each with its own development identity on a disk of its own, routes zenoh between them and the Key Manager, and runs one round: both take the round key from the Key Manager, the edge's update and the aggregated global model cross the bus only as AES-256-GCM ciphertext, and no plaintext canary is seen on the bus (SDT-41).",
+      "description": "Boots the tbox and tbox2 Linux guests, one after the other, as the edge and the aggregator, each with its own development identity on a disk of its own, routes zenoh between them and the Key Manager, and trains a small LoRA adapter over three rounds: each round both take the round key from the Key Manager, the edge's update and the aggregated global model cross the bus only as AES-256-GCM ciphertext, the edge's loss must fall every round, and no plaintext canary is seen on the bus (SDT-41).",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
