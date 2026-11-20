@@ -501,7 +501,7 @@ def discover_target_inventory(fuchsia_dir):
 def target_binary_reference(test):
     command = test["command"]
     backend = test["backend"]
-    if backend == "userboot-qemu" and isinstance(command, str):
+    if backend in ("userboot-qemu", "venus-userboot") and isinstance(command, str):
         return {
             "kind": "bootfs-relative",
             "path": command.lstrip("/"),
@@ -1499,6 +1499,86 @@ class VenusSerialBackend(SerialQemuBackend):
                 self.run_log.close()
 
 
+class VenusUserbootBackend(VenusSerialBackend):
+    # Boots venus with a test as the HEE's first user process, as
+    # UserbootQemuBackend does with run-zircon: userboot starts the test from
+    # the boot filesystem and hands it the root resource, which a program
+    # started from the shell does not get, then powers the machine off when it
+    # exits. The pager tests need that resource to create BTIs and to drive the
+    # kernel's eviction; from the shell those cases return early. run-venus -K
+    # puts the arguments on the HEE's command line alone, because QEMU's
+    # -append reaches the TEE kernel too. Each test boots its own machine, and
+    # its result comes from the HEE console, read until QEMU exits.
+    RESTART_ON_TIMEOUT = False
+
+    def __init__(self, name, config, fuchsia_dir, logs_dir):
+        VenusSerialBackend.__init__(self, name, config, fuchsia_dir, logs_dir)
+        self.test = None
+
+    def run_args(self):
+        command = str(self.test["command"]).lstrip("/")
+        run_args = VenusSerialBackend.run_args(self)
+        run_args += ["-K", "userboot={}".format(command), "-K", "userboot.shutdown"]
+        run_args += [str(arg) for arg in self.test.get("run_args", [])]
+        return run_args
+
+    def run_test(self, test):
+        self.test = test
+        prefix = "{}.{}".format(sanitize_id(self.name), test_log_id(test))
+        self.serial_log_path = os.path.join(self.logs_dir, "{}.serial.log".format(prefix))
+        self.run_log_path = os.path.join(self.logs_dir, "{}.run.log".format(prefix))
+        for world in self.world_log_paths:
+            self.world_log_paths[world] = os.path.join(
+                self.logs_dir, "{}.{}.log".format(prefix, world))
+        stdout_path, stderr_path = test_paths(test, self.logs_dir)
+        start = time.time()
+        timeout_seconds = int(test.get("timeout_seconds", 120))
+        exit_code = None
+        timed_out = False
+        stderr = ""
+        try:
+            self.bind_ports()
+            self.serial_log = open(self.serial_log_path, "w", encoding="utf-8")
+            for world, path in self.world_log_paths.items():
+                self.world_logs[world] = open(path, "w", encoding="utf-8")
+            self.run_log = open(self.run_log_path, "w", encoding="utf-8")
+            self.process = subprocess.Popen(
+                [self.fx(), "run-venus"] + self.run_args(),
+                cwd=self.fuchsia_dir,
+                stdin=subprocess.DEVNULL,
+                stdout=self.run_log,
+                stderr=subprocess.STDOUT,
+                preexec_fn=os.setsid)
+            self.accept_ports(int(self.config.get("connect_timeout_seconds", 120)))
+            if self.wait_for_exit(timeout_seconds - (time.time() - start)):
+                exit_code = self.process.returncode
+            else:
+                timed_out = True
+                exit_code = 124
+                stderr = "timed out after {} s waiting for QEMU to power off\n".format(
+                    timeout_seconds)
+        except (BackendFailure, OSError) as error:
+            stderr = "{}\n".format(getattr(error, "reason", error))
+        finally:
+            self.close(shutdown=False)
+        output = clean_text(bytes(self.serial_data))
+        if stderr and not timed_out and exit_code is None:
+            write_logs(stdout_path, stderr_path, output, stderr)
+            return make_result(test, STATUS_FAILED, time.time() - start, exit_code,
+                               stderr.strip(), stdout_path, stderr_path, self.logs_dir,
+                               self.extra_logs())
+        status, failure_reason, cases = parse_result(
+            test["parser"], exit_code, timed_out, output,
+            test.get("success_string"), test.get("expect_exit_code"),
+            test.get("skip_exit_code"))
+        write_logs(stdout_path, stderr_path, output, stderr)
+        extra = self.extra_logs()
+        if cases:
+            extra["cases"] = cases
+        return make_result(test, status, time.time() - start, exit_code, failure_reason,
+                           stdout_path, stderr_path, self.logs_dir, extra)
+
+
 class BoardSerialBackend(SerialQemuBackend):
     """The nebula shell on a lab board's serial console (OT-270).
 
@@ -1817,7 +1897,7 @@ def run_unsupported_test(test, logs_dir):
     stdout_path, stderr_path = test_paths(test, logs_dir)
     message = (
         "backend {} is not implemented; supported backend types are local, qemu_ssh, "
-        "qemu_serial, venus_serial, qemu_userboot, and board_serial\n"
+        "qemu_serial, venus_serial, qemu_userboot, venus_userboot, and board_serial\n"
     ).format(test["backend"])
     write_logs(stdout_path, stderr_path, "", message)
     return make_result(test, STATUS_UNSUPPORTED, 0.0, None, message.strip(),
@@ -1879,6 +1959,16 @@ def run_test_once(manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_b
         return qemu.run_test(test)
     if backend_type == "qemu_userboot":
         qemu = UserbootQemuBackend(backend_name, backend, fuchsia_dir, logs_dir)
+        return qemu.run_test(test)
+    if backend_type == "venus_userboot":
+        # The machine it boots must not run beside the venus the serial tests
+        # keep: both use the same serial ports, and with two QEMUs running the
+        # serial venus's console once lost the start of the next command typed
+        # into it. Shut that venus down; the next serial test boots another.
+        for name, serial in list(serial_backends.items()):
+            if isinstance(serial, VenusSerialBackend):
+                serial_backends.pop(name).close()
+        qemu = VenusUserbootBackend(backend_name, backend, fuchsia_dir, logs_dir)
         return qemu.run_test(test)
     if backend_type == "board_serial":
         board = serial_backends.setdefault(

@@ -36,6 +36,25 @@
       "shutdown_command": "dm shutdown",
       "qemu_exit_timeout_seconds": 15
     },
+    "venus-userboot": {
+      "type": "venus_userboot",
+      "description": "Boots venus through fx run-venus -H -z -9 -s 8 -2 512 with a test as the HEE's first user process: run-venus -K puts userboot=<command> and userboot.shutdown on the HEE command line alone, userboot starts the command from the boot filesystem with the root resource, and the machine powers off when it exits. Each test boots its own machine; the HEE console is its output.",
+      "run_args": [
+        "-H",
+        "-z",
+        "-9",
+        "-s",
+        "8",
+        "-2",
+        "512"
+      ],
+      "ports": {
+        "hee": 54320,
+        "tee": 54321,
+        "ree": 54322
+      },
+      "connect_timeout_seconds": 120
+    },
     "mt8668-serial": {
       "type": "board_serial",
       "description": "The nebula shell on the MT8668 lab board's serial console, through the console hub on the board's host (it-service infra/board). The board must already run gz-ci, flashed and booted under the board lock; `ssh board-host board console --write` attaches to the console and reads the lock token from BOARD_LOCK_TOKEN. Use it with --backend-map venus-serial=mt8668-serial (OT-270).",
@@ -128,7 +147,8 @@
         "target.zircon.core",
         "target.zircon.debugger",
         "zircon.kernel.all",
-        "zircon.pager_off"
+        "zircon.pager_off",
+        "zircon.core.userboot"
       ],
       "shards": {
         "host": {
@@ -138,6 +158,10 @@
         "serial": {
           "description": "Runs HEE serial-console target tests.",
           "backend": "venus-serial"
+        },
+        "userboot": {
+          "description": "Runs tests as the HEE's first user process, one boot each.",
+          "backend": "venus-userboot"
         }
       }
     },
@@ -871,6 +895,21 @@
         "debugger-test",
         "/system/test/sys"
       ]
+    },
+    {
+      "id": "zircon.core.userboot",
+      "name": "Zircon core userboot tests",
+      "description": "Runs core-tests as the HEE's first user process, as fuchsia-2018's zircon.core.userboot does. venus-ci alone builds it (WITH_USER_PAGER), from the pager test sources: the pager tests that need the root resource, to create BTIs or to drive the kernel's eviction, return early in the pager-test that target.zircon.core starts from the shell, and run here. It passes when core-tests prints the success string, which it does only when every case passed.",
+      "backend": "venus-userboot",
+      "environment": "guest",
+      "parser": "success_string",
+      "shard_tags": [
+        "userboot",
+        "zircon-core"
+      ],
+      "timeout_seconds": 300,
+      "command": "bin/core-tests",
+      "success_string": "***Core-test-successful!-MDd7/O65SuVZ23yGAaQG4CedYQGH9E1/58r73pSAVK0=***"
     },
     {
       "id": "zircon.kernel.all",
