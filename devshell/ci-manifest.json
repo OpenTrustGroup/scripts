@@ -121,6 +121,7 @@
         "target.rust.zenoh_transport_vsock",
         "target.rust.zenoh_util",
         "target.serial.true",
+        "target.vmm.serial_input",
         "target.vmm.virtio_integration",
         "target.zircon.core",
         "target.zircon.debugger",
@@ -656,6 +657,21 @@
       "timeout_seconds": 120,
       "command": [
         "/system/test/rust/virtio_vsock_bin_test"
+      ]
+    },
+    {
+      "id": "target.vmm.serial_input",
+      "name": "vmm shell console input",
+      "description": "Runs the unit tests of vmm shell's InputReader, which forwards the console's keys to a guest's serial socket and stops the shell on Ctrl-D. Stdin is a pipe written several keys at a time, as a script types them: Ctrl-D read together with the keys before it stops the shell once they are written, also when the socket is full and drains later; a failed socket drops its keys and stdin is still read; a restarted reader drops the keys for the earlier socket. The guest socket is a plain socket pair, so no guest and no vmm are needed.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "vmm"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "/system/test/vmm_serial_unittests"
       ]
     },
     {
