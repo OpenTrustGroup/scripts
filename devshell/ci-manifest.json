@@ -563,7 +563,7 @@
     {
       "id": "target.rust.zenoh_session_vsock",
       "name": "zenoh session over vsock",
-      "description": "Opens two zenoh sessions across the vsock link over a loopback HostVsockEndpoint and routes a sample from a publisher to a subscriber, covering the whole zenoh facade above the transport (OT-69).",
+      "description": "Opens zenoh sessions across the vsock link over a loopback HostVsockEndpoint: routes a sample from a publisher to a subscriber, and answers a get from a queryable while a get nobody answers completes empty, covering the whole zenoh facade above the transport (OT-69).",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
