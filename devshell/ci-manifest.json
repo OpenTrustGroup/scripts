@@ -127,6 +127,7 @@
         "target.rust.fxfs",
         "target.rust.interval_tree",
         "target.rust.key_manager",
+        "target.rust.key_manager_zenoh",
         "target.rust.remote_block_device",
         "target.rust.tokio_runtime_spike",
         "target.rust.vfs_lib",
@@ -695,6 +696,21 @@
       "timeout_seconds": 120,
       "command": [
         "/system/test/rust/key_manager_lib_test"
+      ]
+    },
+    {
+      "id": "target.rust.key_manager_zenoh",
+      "name": "Key Manager service over zenoh",
+      "description": "Drives the Key Manager component, started at boot, from another process over zenoh through the vsock loopback endpoint: opens a round, provisions the same key to two VMs, and checks a refused open_round and a closed round, using the build's development keys (SDT-7).",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "timeout_seconds": 300,
+      "command": [
+        "/system/test/rust/key_manager_zenoh_test"
       ]
     },
     {
