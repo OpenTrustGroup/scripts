@@ -79,8 +79,10 @@ proc connect_to_world {world mypid} {
 # virtio-console, which \`vmm shell\` on the HEE console attaches to (Ctrl-D
 # detaches). The REE serial port stays silent.
 #
-# vmm shell passes on one key per poll of its input and holds back what
-# arrives at once until the next key: type into it slowly (send -s).
+# Commands are typed into vmm shell slowly (send -s), as a person types.
+# sos_detach sends its keys all at once, as a script does: vmm shell once took
+# one key per poll of its input and held back what came with it until the next
+# key, and the boot check fails if it does so again.
 set send_slow {1 .05}
 
 # Attach the HEE console to the SOS shell: 1 at its prompt, 0 on timeout.
@@ -112,13 +114,14 @@ proc sos_attach {hee secs} {
     return 0
 }
 
-# Detach the HEE console from the SOS shell, back to the HEE shell.
+# Detach the HEE console from the SOS shell, back to the HEE shell: Enter and
+# Ctrl-D in one write, which vmm shell must act on without another key.
 proc sos_detach {hee} {
-    send -i \$hee "\x04"
+    send -i \$hee "\r\x04"
     set timeout 15
     expect {
         -i \$hee timeout {
-            printf "Venus: leaving the SOS console TIMEOUT !!!\n"
+            printf "Venus: leaving the SOS console TIMEOUT (vmm shell did not act on Ctrl-D sent with Enter) !!!\n"
             exit 1
         }
         -i \$hee "\$ "
