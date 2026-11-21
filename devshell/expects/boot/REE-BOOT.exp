@@ -36,14 +36,11 @@ if { $QEMU_ACTIVE_HYP eq "on" } {
 
     printf "Wait 5 secs for storage service ready...\n"
     sleep 5
-    send -s -i $hee "\r"
-    set timeout 5
-    expect {
-        -i $hee timeout {
-            printf "Console activate TIMEOUT !!!\n"
-            exit 1
-        }
-        -i $hee "root@FVP:/ "
+    # Sync on a token rather than the next prompt: the prompt after the kmsg
+    # command may still be waiting, and would answer an Enter at once.
+    if {![sos_sync $hee]} {
+        printf "Console activate TIMEOUT !!!\n"
+        exit 1
     }
     sos_detach $hee
     printf "Venus REE is ready.\n"

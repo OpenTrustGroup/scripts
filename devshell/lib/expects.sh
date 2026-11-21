@@ -85,7 +85,35 @@ proc connect_to_world {world mypid} {
 # key, and the boot check fails if it does so again.
 set send_slow {1 .05}
 
-# Attach the HEE console to the SOS shell: 1 at its prompt, 0 on timeout.
+# Wait until the SOS shell has answered all that was typed before: a token
+# it computes, then the prompt after it. The VMM's console keeps what the SOS
+# writes while nobody is attached, such as a prompt answering an Enter that no
+# check waited for, and replays it to the next vmm shell; that comes before
+# the token and is passed over. 1 when in sync, 0 on timeout; a kernel panic
+# or a closed HEE console ends the run.
+set sos_sync_n 0
+proc sos_sync {hee} {
+    global sos_sync_n
+    incr sos_sync_n
+    send -s -i \$hee "echo SY\$sos_sync_n \\\$((6*7))\r"
+    set timeout 30
+    expect {
+        -i \$hee "Kernel panic" { printf "Linux kernel panic !!!\n"; exit 1 }
+        -i \$hee "SY\$sos_sync_n 42" { }
+        -i \$hee timeout { return 0 }
+        -i \$hee eof { printf "HEE console closed !!!\n"; exit 1 }
+    }
+    expect {
+        -i \$hee "Kernel panic" { printf "Linux kernel panic !!!\n"; exit 1 }
+        -i \$hee "root@FVP:/ " { }
+        -i \$hee timeout { return 0 }
+        -i \$hee eof { printf "HEE console closed !!!\n"; exit 1 }
+    }
+    return 1
+}
+
+# Attach the HEE console to the SOS shell: 1 once in sync at its prompt, 0 on
+# timeout.
 proc sos_attach {hee secs} {
     set deadline [expr {[clock seconds] + \$secs}]
     set attached 0
@@ -107,7 +135,7 @@ proc sos_attach {hee secs} {
         expect {
             -i \$hee "Kernel panic" { printf "Linux kernel panic !!!\n"; exit 1 }
             -i \$hee "Please press Enter to activate this console. " { exp_continue }
-            -i \$hee "root@FVP:/ " { return 1 }
+            -i \$hee "root@FVP:/ " { if {[sos_sync \$hee]} { return 1 } }
             -i \$hee timeout { }
         }
     }
