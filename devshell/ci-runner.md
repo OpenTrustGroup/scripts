@@ -115,6 +115,38 @@ fx ci-run --suite venus_all --backend-map venus-serial=mt8668-serial \
   --out-dir out/ci-mt8668 --junit
 ```
 
+A `venus_userboot` test needs its own boot, with `userboot=<command>
+userboot.shutdown` on the HEE's command line; the board has no `run-venus -K`.
+CI packs a second gz-ci with those arguments added to the board's command line
+(it-service `build-mt8668.sh`, `gz-ci-core.img`), boots it on the board under
+the same lock (`board-gate core`) and keeps that boot's console in a file. The
+`board_userboot_log` backend (`mt8668-userboot`) judges the test from the file
+named by the environment variable `log_env` (`CI_MT8668_USERBOOT_LOG`). On this
+board `userboot.shutdown` powers the board off and it powers straight back on
+and runs the test again, so only the first run after the last
+`[boardflash-boot]` mark is judged: from the first time userboot starts the
+test's command (the image's command line is fixed when it is built) to the next
+of the `boot_banners` -- LK's `welcome to lk/MP` and ATF's `BL31: Built`, which
+the firmware of each boot writes straight to the UART -- or the next start,
+whichever comes first, and the test's parser decides. userboot's lines go
+through the kernel's debuglog, which loses lines: anything before that first
+start that only an earlier run prints (a banner seen twice, the success string,
+userboot's exit line) means the first run's start was lost, and the test fails.
+A first run that neither succeeded, exited nor was followed by another boot had
+not finished when the recording stopped, and times out; the MT8668 powers off
+before the debuglog prints userboot's exit line, so there only a success or the
+next boot's banners end a run. CI adds the map and the
+console:
+
+```
+CI_MT8668_USERBOOT_LOG=<board-gate core's stdout> fx ci-run --suite venus_all \
+  --backend-map venus-serial=mt8668-serial \
+  --backend-map venus-userboot=mt8668-userboot --out-dir out/ci-mt8668 --junit
+```
+
+Without the map a `venus_userboot` test boots QEMU in the middle of a board
+run.
+
 The `qemu_ssh`, `qemu_serial`, and `qemu_userboot` backends are carried over from
 the upstream runner unchanged. nebula's manifest does not use them, and their
 default image-manifest paths are still garnet-x64 shaped.

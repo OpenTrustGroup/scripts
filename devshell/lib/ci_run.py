@@ -1579,6 +1579,108 @@ class VenusUserbootBackend(VenusSerialBackend):
                            stdout_path, stderr_path, self.logs_dir, extra)
 
 
+class BoardUserbootLogBackend(object):
+    # A venus_userboot test on a lab board. Nothing here boots the board: CI
+    # flashes it with an image whose HEE command line carries
+    # userboot=<command> userboot.shutdown, holding the board lock, and keeps
+    # the board's console from that boot in a file, named by the environment
+    # variable "log_env" (it-service board-gate `core`). The test is judged
+    # from that file as VenusUserbootBackend judges the QEMU console: only the
+    # boot after the last board-flash boot mark counts, it must have started
+    # this test's command (the image's command line is fixed when it is
+    # built), and the test's parser decides. On the MT8668, userboot.shutdown
+    # does not leave the board off: the PMIC powers it off and it powers
+    # straight back on, boots the same image and runs the test again, until
+    # CI flashes it. So only the first run is judged: from the first time
+    # userboot starts the command to the next of the "boot_banners" (lines
+    # the firmware of each boot writes straight to the UART, in boot order)
+    # or the next start, whichever comes first. The kernel's debuglog, which
+    # userboot's lines go through, loses lines, so anything before that first
+    # start that only an earlier run prints (a banner seen twice, the success
+    # string, userboot's exit line) means the first boot's start was lost, and
+    # the test fails. A first run that neither succeeded, exited nor was
+    # followed by another boot had not finished when the recording stopped: a
+    # timeout. (The MT8668 powers off before the debuglog prints userboot's
+    # exit line, so there only a success or the next boot's banners end a run.)
+    EXITED = "Process exited."
+    BOOT_MARK = "[boardflash-boot]"
+
+    def __init__(self, name, config, logs_dir):
+        self.name = name
+        self.config = config
+        self.logs_dir = logs_dir
+
+    def run_test(self, test):
+        prefix = "{}.{}".format(sanitize_id(self.name), test_log_id(test))
+        serial_log_path = os.path.join(self.logs_dir, "{}.serial.log".format(prefix))
+        stdout_path, stderr_path = test_paths(test, self.logs_dir)
+        extra = {"serial_log": os.path.relpath(serial_log_path,
+                                               os.path.dirname(self.logs_dir))}
+        start = time.time()
+        command = str(test["command"]).lstrip("/")
+        env_name = self.config.get("log_env", "CI_BOARD_USERBOOT_LOG")
+        path = os.environ.get(env_name)
+        text, reason = "", None
+        if not path:
+            reason = "{} is not set: CI keeps the board's userboot console there".format(env_name)
+        else:
+            try:
+                with open(path, "rb") as f:
+                    text = clean_text(f.read())
+            except OSError as error:
+                reason = "cannot read the board's userboot console {}: {}".format(path, error)
+        if reason is None:
+            mark = text.rfind(self.BOOT_MARK)
+            if mark >= 0:
+                text = text[mark:]
+            started = "process {} started.".format(command)
+            banners = self.config.get("boot_banners")
+            success = test.get("success_string")
+            first = text.find(started)
+            finished = False
+            if (not isinstance(banners, list) or not banners
+                    or not all(isinstance(b, str) and b for b in banners)):
+                reason = ("backend {}'s boot_banners must be a non-empty list of strings: "
+                          "without them a lost start cannot be told from the first "
+                          "run".format(self.name))
+            elif not text.strip():
+                reason = "the board's userboot console {} is empty".format(path)
+            elif first < 0:
+                reason = "the board's boot did not start {} under userboot".format(command)
+            elif (any(text.count(b, 0, first) > 1 for b in banners)
+                  or self.EXITED in text[:first]
+                  or (success and success in text[:first])):
+                reason = ("the board booted more than once before the first start of {} "
+                          "its console shows: a lost start, or a boot that never reached "
+                          "userboot".format(command))
+            else:
+                line = text.rfind("\n", 0, first) + 1
+                ends = [i for i in [text.find(started, first + len(started))]
+                        + [text.find(b, first) for b in banners] if i >= 0]
+                if ends:
+                    finished = True
+                judged = text[line:min(ends)] if ends else text[line:]
+                finished = finished or self.EXITED in judged
+        with open(serial_log_path, "w", encoding="utf-8") as f:
+            f.write(text)
+        if reason is not None:
+            write_logs(stdout_path, stderr_path, text, reason + "\n")
+            return make_result(test, STATUS_FAILED, time.time() - start, None, reason,
+                               stdout_path, stderr_path, self.logs_dir, extra)
+        status, failure_reason, cases = parse_result(
+            test["parser"], None, False, judged, test.get("success_string"),
+            test.get("expect_exit_code"), test.get("skip_exit_code"))
+        if status == STATUS_FAILED and not finished:
+            status = STATUS_TIMEOUT
+            failure_reason = ("the board's first run of {} had not finished when its "
+                              "console recording ended ({})".format(command, failure_reason))
+        write_logs(stdout_path, stderr_path, judged, "")
+        if cases:
+            extra["cases"] = cases
+        return make_result(test, status, time.time() - start, None, failure_reason,
+                           stdout_path, stderr_path, self.logs_dir, extra)
+
+
 class BoardSerialBackend(SerialQemuBackend):
     """The nebula shell on a lab board's serial console (OT-270).
 
@@ -1897,7 +1999,8 @@ def run_unsupported_test(test, logs_dir):
     stdout_path, stderr_path = test_paths(test, logs_dir)
     message = (
         "backend {} is not implemented; supported backend types are local, qemu_ssh, "
-        "qemu_serial, venus_serial, qemu_userboot, venus_userboot, and board_serial\n"
+        "qemu_serial, venus_serial, qemu_userboot, venus_userboot, board_serial, and "
+        "board_userboot_log\n"
     ).format(test["backend"])
     write_logs(stdout_path, stderr_path, "", message)
     return make_result(test, STATUS_UNSUPPORTED, 0.0, None, message.strip(),
@@ -1974,6 +2077,8 @@ def run_test_once(manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_b
         board = serial_backends.setdefault(
             backend_name, BoardSerialBackend(backend_name, backend, fuchsia_dir, logs_dir))
         return board.run_test(test)
+    if backend_type == "board_userboot_log":
+        return BoardUserbootLogBackend(backend_name, backend, logs_dir).run_test(test)
     return run_unsupported_test(test, logs_dir)
 
 

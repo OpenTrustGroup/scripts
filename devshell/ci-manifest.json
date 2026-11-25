@@ -72,6 +72,15 @@
       "prompt": "$ ",
       "poke_after_seconds": 3,
       "type_gap_seconds": 0.003
+    },
+    "mt8668-userboot": {
+      "type": "board_userboot_log",
+      "description": "A venus_userboot test on the MT8668 lab board. CI flashes the board with gz-ci packed with userboot=<command> userboot.shutdown on the HEE's command line (it-service build-mt8668.sh, board-gate core) and keeps the board's console from that boot in the file CI_MT8668_USERBOOT_LOG names; the test is judged from it. Use it with --backend-map venus-userboot=mt8668-userboot.",
+      "log_env": "CI_MT8668_USERBOOT_LOG",
+      "boot_banners": [
+        "welcome to lk/MP",
+        "BL31: Built"
+      ]
     }
   },
   "suites": {
@@ -84,6 +93,7 @@
         "host.abi.zx_ir_selftest",
         "host.abi.zx_layout_selftest",
         "ci.selftest.board_serial",
+        "ci.selftest.board_userboot",
         "ci.selftest.serial"
       ]
     },
@@ -91,6 +101,7 @@
       "description": "Aggregates every nebula CI test for shard-based execution.",
       "members": [
         "ci.selftest.board_serial",
+        "ci.selftest.board_userboot",
         "ci.selftest.serial",
         "ci.selftest.coverage_decode",
         "ci.selftest.discovery",
@@ -212,6 +223,16 @@
         "scripts/devshell/tests/ci_run_board_serial_test.py"
       ],
       "timeout_seconds": 300
+    },
+    {
+      "id": "ci.selftest.board_userboot",
+      "name": "CI board userboot backend self-test",
+      "description": "Judges consoles of a lab board booted with userboot=<command> through the board_userboot_log backend and --backend-map: a boot that ran the test's command and printed its success string passes; another command, no success string, a failed first run though the board's next boot passed (also when a userboot line or the firmware banner of a boot was lost), a success string from a boot before the last boot mark, and a missing, empty or unnamed console fail; a first run that neither succeeded, exited nor was followed by another boot times out.",
+      "command": [
+        "python3",
+        "scripts/devshell/tests/ci_run_board_userboot_test.py"
+      ],
+      "timeout_seconds": 60
     },
     {
       "id": "ci.selftest.serial",
