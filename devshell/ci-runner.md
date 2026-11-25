@@ -23,9 +23,10 @@ suite inventory is:
 * `host_smoke`: host-only runner self-tests, including `ci.selftest.discovery`
   which validates target-test discovery and `--check-discovered-tests`
   preflight, and the self-tests of the `host.abi` gates described below.
-* `venus_all`: aggregate suite with `host` and `serial` shards. The `host` shard
-  includes the `host.abi.zx_ir` and `host.abi.zx_layout` gates and their
-  self-tests.
+* `venus_all`: aggregate suite with `host`, `serial`, `userboot`, `hee` and
+  `board` shards. The `host` shard includes the `host.abi.zx_ir` and
+  `host.abi.zx_layout` gates and their self-tests; `board` is the `serial` and
+  `userboot` tests, which the board stage runs on the MT8668.
 * `asan_probe`: AddressSanitizer positive controls, deliberately outside
   `venus_all`. The runner has no expect-failure mode, so the stack and heap
   probes report `failed` when they succeed in catching their error; the suite
@@ -98,14 +99,18 @@ finish with `fx set-venus venus-ci` (CI's venus-tee pass does), or the next
 venus-ci build and boot use the wrong project's directory. The venus-hee build
 shares the TF-A, REE and TEE outputs with venus-ci's, which it builds alike
 (the same TEE and bazel configuration), so the later venus-tee pass leaves
-them as venus-ci expects.
+them as venus-ci expects. When the file is missing, the backend fails with how
+to build it.
 
-On the board stage, `--backend-map venus-serial=mt8668-serial` maps only the
-venus-ci tests to the board; the `venus-hee-serial` tests
-(`zircon.kernel.all.hee`, `target.zircon.core.hee`) still boot venus-hee in
-QEMU there, as `zircon.core.userboot` does. Never map `venus-hee-serial` to the
-board, which runs venus-ci.
-When the file is missing, the backend fails with how to build it.
+`--backend-map` changes only where a test runs: the selected tests whose
+backend it maps run on the board, and every other selected test runs as it
+would without the map, on the CI host. So the board stage also passes
+`--shard board`, which selects the `venus-serial` and `venus-userboot` tests,
+the ones its maps send to the board (`venus-userboot` only where the board's
+gate has its core step; otherwise `zircon.core.userboot` runs in QEMU there);
+without it, the host and `venus-hee-serial` tests would run again on the CI
+host exactly as in the QEMU stage. Never map `venus-hee-serial` to the board,
+which runs venus-ci.
 
 These port numbers are also hard-coded in `run-venus`, so the manifest's `ports`
 block must match it. An interactive `fx run-venus` leaves a `soc_term` server
@@ -186,7 +191,7 @@ behave without it as it did before the pager port. Here that kernel is the
 venus-hee Zircon project, which ships, while the CI image builds venus-ci, which
 has the pager. The CI build builds venus-hee as well, and venus_all boots it:
 `zircon.kernel.all.hee` and `target.zircon.core.hee` run the kernel unit tests
-and the core tests on it, which takes the pager-off paths a pager build never
+and the core tests on it, which take the pager-off paths a pager build never
 does. The Build stage's venus-hee pass builds its debug and release kernels,
 so both compile, and with them page.h's assertions of `vm_page`'s pre-pager
 layout. Nothing checks that venus-hee stays without the pager: with it, those

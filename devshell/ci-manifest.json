@@ -206,6 +206,13 @@
         "hee": {
           "description": "Runs HEE serial-console tests on the venus-hee build, which has no user pager.",
           "backend": "venus-hee-serial"
+        },
+        "board": {
+          "description": "Runs the tests the board stage maps onto the MT8668, the venus-serial and venus-userboot ones: the board stage passes --shard board with its --backend-map, so the host and venus-hee-serial tests, which would run on the CI host exactly as in the QEMU stage, are not run twice.",
+          "backend": [
+            "venus-serial",
+            "venus-userboot"
+          ]
         }
       }
     },

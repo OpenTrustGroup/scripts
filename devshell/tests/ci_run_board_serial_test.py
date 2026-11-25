@@ -172,6 +172,21 @@ def main():
         except ci_run.CiRunError as error:
             check("unknown backend nowhere" in str(error), str(error))
 
+        # The real manifest's board shard, which the board stage passes with
+        # its --backend-map, selects every venus_all test the map sends to
+        # the board and no other: the host and venus-hee-serial ones would
+        # only run on the CI host again.
+        real = ci_run.load_manifest(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "ci-manifest.json"))
+        board_backends = {"venus-serial", "venus-userboot"}
+        every = ci_run.resolve_selection(real, ["venus_all"], [])
+        board = ci_run.resolve_selection(real, ["venus_all"], [], "board")
+        board_ids = {t["id"] for t in board}
+        check({t["id"] for t in every if t["backend"] in board_backends} == board_ids,
+              "the board shard must select exactly the venus-serial and venus-userboot "
+              "tests: {}".format(sorted(board_ids)))
+        check(board and len(board) < len(every), "the board shard must be a part of venus_all")
+
         results, out_dir = run(manifest, tmp, TOKEN)
         status = {k: v["status"] for k, v in results.items()}
         check(status["pass"] == ci_run.STATUS_PASSED, "pass: {}".format(results["pass"]))
@@ -199,7 +214,7 @@ def main():
     finally:
         os.environ.pop("TEST_BOARD_TOKEN", None)
         shutil.rmtree(tmp)
-    print("PASS: board_serial backend and --backend-map")
+    print("PASS: board_serial backend, --backend-map and the board shard")
 
 
 if __name__ == "__main__":
