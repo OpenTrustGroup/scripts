@@ -1366,6 +1366,23 @@ class VenusSerialBackend(SerialQemuBackend):
         self.closed_worlds = set()
         self.world_logs = {}
         self.run_log = None
+        # An fx configuration of the backend's own, as `fx --config` takes, so
+        # that it boots another project's build (venus-hee's, say) than the
+        # checkout's .config names, without changing that.
+        self.fx_config = config.get("fx_config")
+
+    def fx_env(self):
+        """Returns the environment for fx, which names fx_config if one is set."""
+        if not self.fx_config:
+            return None
+        path = os.path.join(self.fuchsia_dir, self.fx_config)
+        if not os.path.exists(path):
+            raise BackendFailure(
+                STATUS_FAILED,
+                "{} is missing: build its project first, with `fx --config {} set-venus "
+                "<project>` and `fx --config {} full-build`".format(
+                    self.fx_config, self.fx_config, self.fx_config))
+        return dict(os.environ, FUCHSIA_CONFIG=path)
 
     def run_args(self):
         run_args = [str(arg) for arg in self.config.get("run_args", ["-H"])]
@@ -1441,6 +1458,7 @@ class VenusSerialBackend(SerialQemuBackend):
             self.process = subprocess.Popen(
                 cmd,
                 cwd=self.fuchsia_dir,
+                env=self.fx_env(),
                 stdin=subprocess.PIPE,
                 stdout=self.run_log,
                 stderr=subprocess.STDOUT,
@@ -1585,6 +1603,7 @@ class VenusUserbootBackend(VenusSerialBackend):
             self.process = subprocess.Popen(
                 [self.fx(), "run-venus"] + self.run_args(),
                 cwd=self.fuchsia_dir,
+                env=self.fx_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=self.run_log,
                 stderr=subprocess.STDOUT,
@@ -2097,6 +2116,13 @@ def run_test_once(manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_b
             backend_name, SerialQemuBackend(backend_name, backend, fuchsia_dir, logs_dir))
         return qemu.run_test(test)
     if backend_type == "venus_serial":
+        # Another venus serial backend (venus-hee-serial beside venus-serial)
+        # uses the same serial ports, and two QEMUs running at once once cost a
+        # console the start of a command, as venus_userboot notes below. Shut
+        # the other down; its next test boots it again.
+        for name, serial in list(serial_backends.items()):
+            if name != backend_name and isinstance(serial, VenusSerialBackend):
+                serial_backends.pop(name).close()
         qemu = serial_backends.setdefault(
             backend_name, VenusSerialBackend(backend_name, backend, fuchsia_dir, logs_dir))
         return qemu.run_test(test)

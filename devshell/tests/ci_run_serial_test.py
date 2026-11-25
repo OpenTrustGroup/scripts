@@ -204,6 +204,43 @@ def check_kernel_ut_late_failure():
     return status
 
 
+def check_venus_fx_config(root, failures):
+    # A venus backend with an fx_config boots through fx with FUCHSIA_CONFIG
+    # naming it, and fails with how to build it when it is missing.
+    fuchsia_dir = os.path.join(root, "venus")
+    os.makedirs(os.path.join(fuchsia_dir, "scripts"))
+    seen = os.path.join(root, "fx-config-seen")
+    fx = os.path.join(fuchsia_dir, "scripts", "fx")
+    with open(fx, "w") as fx_file:
+        fx_file.write("#!/bin/sh\necho \"$FUCHSIA_CONFIG\" > {}\nexit 1\n".format(seen))
+    os.chmod(fx, 0o755)
+    config = dict(CONFIG, fx_config="out/other.config", connect_timeout_seconds=2,
+                  ports={"hee": 0, "tee": 0, "ree": 0})
+    for present in (False, True):
+        if present:
+            os.makedirs(os.path.join(fuchsia_dir, "out"))
+            open(os.path.join(fuchsia_dir, "out", "other.config"), "w").close()
+        logs_dir = os.path.join(root, "venus-logs-{}".format(present))
+        os.makedirs(logs_dir)
+        backend = ci_run.VenusSerialBackend("venus-other", config, fuchsia_dir, logs_dir)
+        try:
+            result = backend.run_test(make_test("v.boot", "say hello", 5))
+        finally:
+            backend.close(shutdown=False)
+        check(failures, result["status"] != ci_run.STATUS_PASSED,
+              "venus fx_config: a guest that never came up passed")
+        if not present:
+            check(failures, "out/other.config is missing" in (result.get("failure_reason") or ""),
+                  "venus fx_config: a missing config reported {!r}".format(
+                      result.get("failure_reason")))
+            check(failures, not os.path.exists(seen),
+                  "venus fx_config: fx ran without its config")
+    check(failures, os.path.exists(seen) and read(seen).strip() ==
+          os.path.join(fuchsia_dir, "out", "other.config"),
+          "venus fx_config: fx saw FUCHSIA_CONFIG={!r}".format(
+              read(seen).strip() if os.path.exists(seen) else None))
+
+
 def check_timeout_restarts_guest(root, fuchsia_dir, failures):
     backend = new_backend(root, fuchsia_dir, "restart")
     try:
@@ -314,6 +351,7 @@ def main():
         check_normal(root, fuchsia_dir, failures)
         check_negative_status(root, fuchsia_dir, failures)
         check_kernel_ut_summary(root, fuchsia_dir, failures)
+        check_venus_fx_config(root, failures)
         check(failures, check_kernel_ut_late_failure() == ci_run.STATUS_FAILED,
               "kernel ut: a SUMMARY counting a failure was not a failure")
         check_timeout_restarts_guest(root, fuchsia_dir, failures)

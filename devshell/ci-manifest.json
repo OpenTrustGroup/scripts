@@ -55,6 +55,30 @@
       },
       "connect_timeout_seconds": 120
     },
+    "venus-hee-serial": {
+      "type": "venus_serial",
+      "description": "Boots the venus-hee build, which ships and has no user pager, as venus-serial boots venus-ci's: fx run-venus -H -z -9 -s 8 -2 512 under the fx configuration out/venus-hee.config, which the CI build writes with fx --config out/venus-hee.config set-venus venus-hee out/venus-hee-gn and builds with fx --config out/venus-hee.config full-build; the checkout's .config, and the shared out/arm64 whose image run-venus otherwise boots, stay venus-ci's. No -D: venus-hee formats no fxfs /data.",
+      "run_args": [
+        "-H",
+        "-z",
+        "-9",
+        "-s",
+        "8",
+        "-2",
+        "512"
+      ],
+      "fx_config": "out/venus-hee.config",
+      "ports": {
+        "hee": 54320,
+        "tee": 54321,
+        "ree": 54322
+      },
+      "connect_timeout_seconds": 120,
+      "boot_timeout_seconds": 600,
+      "prompt": "$ ",
+      "shutdown_command": "dm shutdown",
+      "qemu_exit_timeout_seconds": 15
+    },
     "mt8668-serial": {
       "type": "board_serial",
       "description": "The nebula shell on the MT8668 lab board's serial console, through the console hub on the board's host (it-service infra/board). The board must already run gz-ci, flashed and booted under the board lock; `ssh board-host board console --write` attaches to the console and reads the lock token from BOARD_LOCK_TOKEN. Use it with --backend-map venus-serial=mt8668-serial (OT-270).",
@@ -162,6 +186,8 @@
         "target.zircon.core",
         "target.zircon.debugger",
         "zircon.kernel.all",
+        "zircon.kernel.all.hee",
+        "target.zircon.core.hee",
         "zircon.pager_off",
         "zircon.core.userboot"
       ],
@@ -177,6 +203,10 @@
         "userboot": {
           "description": "Runs tests as the HEE's first user process, one boot each.",
           "backend": "venus-userboot"
+        },
+        "hee": {
+          "description": "Runs HEE serial-console tests on the venus-hee build, which has no user pager.",
+          "backend": "venus-hee-serial"
         }
       }
     },
@@ -237,7 +267,7 @@
     {
       "id": "ci.selftest.serial",
       "name": "CI serial backend self-test",
-      "description": "Drives the serial backend against a fake guest whose shell runs each command in the foreground: a test that overruns its timeout gets the guest killed, and the next test boots a fresh one instead of failing for want of a prompt, at most max_restarts times; a boot that timed out is not retried; with restart_on_timeout off the console stays taken; a negative exit status is read rather than timed out; a k ut run is read on to its SUMMARY, and fails without one or with a failure counted in it.",
+      "description": "Drives the serial backend against a fake guest whose shell runs each command in the foreground: a test that overruns its timeout gets the guest killed, and the next test boots a fresh one instead of failing for want of a prompt, at most max_restarts times; a boot that timed out is not retried; with restart_on_timeout off the console stays taken; a negative exit status is read rather than timed out; a k ut run is read on to its SUMMARY, and fails without one or with a failure counted in it; a venus backend with an fx_config boots through fx with that configuration, and fails with how to build it when it is missing.",
       "command": [
         "python3",
         "scripts/devshell/tests/ci_run_serial_test.py"
@@ -1012,6 +1042,40 @@
         "k",
         "ut",
         "all"
+      ]
+    },
+    {
+      "id": "zircon.kernel.all.hee",
+      "name": "Kernel unit tests without the user pager",
+      "description": "Runs the in-kernel unit tests on venus-hee, the build that ships, which has no user pager: the cases that the pager build leaves out or takes another way through (oom's pager-off cases, pmm_signal, the vm suite's pager-off paths) run nowhere else. zircon.pager_off builds and inspects this kernel but does not boot it.",
+      "backend": "venus-hee-serial",
+      "environment": "guest",
+      "parser": "zircon_kernel_ut",
+      "shard_tags": [
+        "hee",
+        "kernel"
+      ],
+      "timeout_seconds": 240,
+      "command": [
+        "k",
+        "ut",
+        "all"
+      ]
+    },
+    {
+      "id": "target.zircon.core.hee",
+      "name": "Zircon core tests without the user pager",
+      "description": "Runs every test binary installed in /system/test/core on venus-hee, the build that ships, which has no user pager: the same directory as target.zircon.core less the pager and stream tests, which only the pager build installs. vmo-compat-test takes its pager-off paths here, which venus-ci never runs.",
+      "backend": "venus-hee-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "hee",
+        "zircon-core"
+      ],
+      "timeout_seconds": 600,
+      "command": [
+        "runtests",
+        "/system/test/core"
       ]
     },
     {

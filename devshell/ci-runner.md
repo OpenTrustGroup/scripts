@@ -77,6 +77,36 @@ required to reach a shell at all:
 
 With both, the HEE shell prompt arrives at about 6 s.
 
+A `venus_serial` or `venus_userboot` backend boots the build the checkout's
+`.config` names, venus-ci in CI, unless it sets `"fx_config"`: a path, under
+the checkout, of an fx configuration of its own, which fx then reads instead
+(as `fx --config`). `venus-hee-serial` boots venus-hee, the build that ships
+without the user pager, that way, from `out/venus-hee.config`, for
+`zircon.kernel.all.hee` and `target.zircon.core.hee`; the CI build
+writes and builds it with
+
+```
+fx --config out/venus-hee.config set-venus venus-hee out/venus-hee-gn
+fx --config out/venus-hee.config full-build
+```
+
+before its venus-tee pass. The build directory must be its own: every
+project's configuration otherwise names the same `out/arm64`, and run-venus
+boots the HEE image it finds there, which would be venus-ci's. `set-venus`
+still points `out/arm64` at `out/venus-hee/arm64` whatever the directory, so
+finish with `fx set-venus venus-ci` (CI's venus-tee pass does), or the next
+venus-ci build and boot use the wrong project's directory. The venus-hee build
+shares the TF-A, REE and TEE outputs with venus-ci's, which it builds alike
+(the same TEE and bazel configuration), so the later venus-tee pass leaves
+them as venus-ci expects.
+
+On the board stage, `--backend-map venus-serial=mt8668-serial` maps only the
+venus-ci tests to the board; the `venus-hee-serial` tests
+(`zircon.kernel.all.hee`, `target.zircon.core.hee`) still boot venus-hee in
+QEMU there, as `zircon.core.userboot` does. Never map `venus-hee-serial` to the
+board, which runs venus-ci.
+When the file is missing, the backend fails with how to build it.
+
 These port numbers are also hard-coded in `run-venus`, so the manifest's `ports`
 block must match it. An interactive `fx run-venus` leaves a `soc_term` server
 listening on each of them; stop those before running CI or the backend fails to
