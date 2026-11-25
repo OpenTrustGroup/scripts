@@ -184,17 +184,14 @@ default image-manifest paths are still garnet-x64 shaped.
 The kernel is meant to be switchable off its user pager at build time, and to
 behave without it as it did before the pager port. Here that kernel is the
 venus-hee Zircon project, which ships, while the CI image builds venus-ci, which
-has the pager. `zircon.pager_off` runs `lib/pager_off_gate.py`, which builds
-only the venus-hee kernel, debug and release, against the host tools the CI
-build made: it compiles, which checks that `vm_page` keeps its pre-pager size
-and field offsets; its configuration must not define `WITH_USER_PAGER` while
-venus-ci's does; it must have none of the pager dispatcher, evictor or scanner,
-but keep every `zx_pager_*` entry point of `syscalls.abigen` as a stub. A
-Zircon whose venus-ci has no user pager either, such as GRT's, has nothing to
-switch off: the gate skips there. It does not boot the kernel, which here needs
-the full venus image. It builds under `out/pager-off-gate/`, apart from any
-venus-hee product build, keeps its logs there, and a failed build prints its
-compiler error lines.
+has the pager. The CI build builds venus-hee as well, and venus_all boots it:
+`zircon.kernel.all.hee` and `target.zircon.core.hee` run the kernel unit tests
+and the core tests on it, which takes the pager-off paths a pager build never
+does. The Build stage's venus-hee pass builds its debug and release kernels,
+so both compile, and with them page.h's assertions of `vm_page`'s pre-pager
+layout. Nothing checks that venus-hee stays without the pager: with it, those
+tests would take the pager's paths and pass. That is by decision, as venus-hee
+is not meant to take the pager soon.
 
 Two host gates check that the Rust code this build links agrees with this 2018
 kernel. Modern Rust, both the prebuilt std and vendored crates, spells some
