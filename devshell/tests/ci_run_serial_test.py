@@ -21,6 +21,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(
@@ -71,6 +72,22 @@ def fake_guest():
                 rc = 0
             elif words[0] == "exit_with":
                 rc = int(words[1])
+            elif words[0] == "kut":
+                # As `k ut`: a case per argument, PASSED or FAILED, and the
+                # SUMMARY on the kernel's log. With "late" that comes after the
+                # shell has gone on, as the kernel's log can; with "nosummary"
+                # never.
+                results = [w for w in words[1:] if w in ("PASSED", "FAILED")]
+                out("demo : Running {} tests...\r\n".format(len(results)))
+                for i, result in enumerate(results):
+                    out("  case{} : {} (1 nSec)\r\n".format(i, result))
+                summary = "SUMMARY: Ran 1 test case: {} failed\r\n".format(
+                    int("FAILED" in results))
+                if "late" in words:
+                    threading.Timer(0.5, out, args=(summary,)).start()
+                elif "nosummary" not in words:
+                    out(summary)
+                rc = -1 if "FAILED" in results else 0
             elif words[0] == "hang":
                 # Holds the console, as a test that never finishes does: input
                 # typed now is never read by the shell.
@@ -138,6 +155,53 @@ def check_normal(root, fuchsia_dir, failures):
           "normal: exit status 3 reported as {} / {}".format(
               failed["status"], failed["exit_code"]))
     check(failures, backend.restarts == 0, "normal: the guest was restarted")
+
+
+def check_negative_status(root, fuchsia_dir, failures):
+    # `k ut` returns -1 when a case fails; the status must be read, not time
+    # the test out.
+    backend = new_backend(root, fuchsia_dir, "negative")
+    try:
+        result = backend.run_test(make_test("t.negative", "exit_with -1", 5))
+    finally:
+        backend.close()
+    check(failures, result["status"] == ci_run.STATUS_FAILED and result["exit_code"] == -1,
+          "negative: exit status -1 reported as {} / {}".format(
+              result["status"], result["exit_code"]))
+
+
+def kernel_ut_test(test_id, command):
+    test = make_test(test_id, command, 10)
+    test["parser"] = "zircon_kernel_ut"
+    return test
+
+
+def check_kernel_ut_summary(root, fuchsia_dir, failures):
+    backend = new_backend(root, fuchsia_dir, "kernel-ut", kernel_ut_summary_seconds=3)
+    try:
+        passed = backend.run_test(kernel_ut_test("k.pass", "kut PASSED"))
+        late = backend.run_test(kernel_ut_test("k.late", "kut PASSED late"))
+        missing = backend.run_test(kernel_ut_test("k.missing", "kut PASSED nosummary"))
+        failed = backend.run_test(kernel_ut_test("k.fail", "kut FAILED"))
+    finally:
+        backend.close()
+    check(failures, passed["status"] == ci_run.STATUS_PASSED,
+          "kernel ut: a full run reported {}".format(passed["status"]))
+    check(failures, late["status"] == ci_run.STATUS_PASSED,
+          "kernel ut: a SUMMARY after the marker reported {} ({})".format(
+              late["status"], late.get("failure_reason")))
+    check(failures, missing["status"] == ci_run.STATUS_FAILED,
+          "kernel ut: a run with no SUMMARY reported {}".format(missing["status"]))
+    check(failures, failed["status"] == ci_run.STATUS_FAILED,
+          "kernel ut: a failed case reported {}".format(failed["status"]))
+
+
+def check_kernel_ut_late_failure():
+    # Parsed alone: a SUMMARY that counts a failure the case lines missed.
+    status, _, _ = ci_run.parse_zircon_kernel_ut(
+        "demo : Running 1 tests...\n  case0 : PASSED (1 nSec)\n"
+        "SUMMARY: Ran 2 test cases: 1 failed\n", 0)
+    return status
 
 
 def check_timeout_restarts_guest(root, fuchsia_dir, failures):
@@ -248,6 +312,10 @@ def main():
     try:
         fuchsia_dir = make_tree(root)
         check_normal(root, fuchsia_dir, failures)
+        check_negative_status(root, fuchsia_dir, failures)
+        check_kernel_ut_summary(root, fuchsia_dir, failures)
+        check(failures, check_kernel_ut_late_failure() == ci_run.STATUS_FAILED,
+              "kernel ut: a SUMMARY counting a failure was not a failure")
         check_timeout_restarts_guest(root, fuchsia_dir, failures)
         check_timeout_without_restart(root, fuchsia_dir, failures)
         check_restarts_are_capped(root, fuchsia_dir, failures)

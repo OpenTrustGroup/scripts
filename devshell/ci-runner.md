@@ -217,7 +217,10 @@ See `docs/otgos/hunting-corruption.md` for why these gates exist.
 The supported parsers are:
 
 * `exitcode`: exit status 0 is success.
-* `zircon_kernel_ut`: parses `k ut` output into per-case results.
+* `zircon_kernel_ut`: parses `k ut` output into per-case results, and fails
+  unless `k ut`'s `SUMMARY: Ran N test cases: 0 failed` line is there; the
+  serial backends read on after the completion marker for it, as the kernel's
+  log can bring the last results and the SUMMARY after the shell's marker.
 * `success_string`: requires a configured `success_string` in combined output.
 
 Two optional fields adjust what an exit status means, for the `exitcode`

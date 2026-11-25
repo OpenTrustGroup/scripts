@@ -237,7 +237,7 @@
     {
       "id": "ci.selftest.serial",
       "name": "CI serial backend self-test",
-      "description": "Drives the serial backend against a fake guest whose shell runs each command in the foreground: a test that overruns its timeout gets the guest killed, and the next test boots a fresh one instead of failing for want of a prompt, at most max_restarts times; a boot that timed out is not retried; with restart_on_timeout off the console stays taken.",
+      "description": "Drives the serial backend against a fake guest whose shell runs each command in the foreground: a test that overruns its timeout gets the guest killed, and the next test boots a fresh one instead of failing for want of a prompt, at most max_restarts times; a boot that timed out is not retried; with restart_on_timeout off the console stays taken; a negative exit status is read rather than timed out; a k ut run is read on to its SUMMARY, and fails without one or with a failure counted in it.",
       "command": [
         "python3",
         "scripts/devshell/tests/ci_run_serial_test.py"

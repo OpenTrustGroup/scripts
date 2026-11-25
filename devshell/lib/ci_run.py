@@ -656,6 +656,10 @@ def add_kernel_case(cases, current_case, name, state):
     })
 
 
+# `k ut`'s last line, once every test case has run.
+KERNEL_UT_SUMMARY_RE = re.compile(r"SUMMARY: Ran (\d+) test cases?: (\d+) failed")
+
+
 def parse_zircon_kernel_ut(output, exit_code):
     cases = []
     current_case = None
@@ -698,6 +702,13 @@ def parse_zircon_kernel_ut(output, exit_code):
         return STATUS_FAILED, "{} kernel test case(s) failed".format(len(failed_cases)), cases
     if exit_code != 0:
         return STATUS_FAILED, "command exited with status {}".format(exit_code), cases
+    # Without its SUMMARY the run did not finish, or the results were not all
+    # read, so what it passed says nothing of what it did not reach.
+    summary = KERNEL_UT_SUMMARY_RE.search(clean_text(output))
+    if not summary:
+        return STATUS_FAILED, "no SUMMARY line: the kernel unit tests did not all report", cases
+    if int(summary.group(2)) != 0:
+        return STATUS_FAILED, "SUMMARY: {} test case(s) failed".format(summary.group(2)), cases
     return STATUS_PASSED, None, cases
 
 
@@ -1176,9 +1187,12 @@ class SerialQemuBackend:
         # is read as 7. That went unnoticed while every test's contract was
         # zero-or-not; a test that names the status it expects needs all the
         # digits. \D rather than [\r\n] so a console that ends the line some
-        # other way still terminates the number.
+        # other way still terminates the number. The status can be negative:
+        # the kernel console's `k` passes on what the command returned, and
+        # `k ut` returns -1 when a test fails, which without the sign would
+        # never match and would time the test out instead.
         marker_re = re.compile(
-            re.escape(marker).encode("utf-8") + rb"(\d+)(?=\D)")
+            re.escape(marker).encode("utf-8") + rb"(-?\d+)(?=\D)")
         match_holder = [None]
 
         def saw_marker():
@@ -1196,6 +1210,30 @@ class SerialQemuBackend:
         self.wait_for_marker(saw_marker, timeout_seconds)
         return (int(match_holder[0].group(1)),
                 clean_text(bytes(self.serial_data[offset:])))
+
+    def read_kernel_ut_summary(self, output):
+        """Returns the command's output once it holds `k ut`'s SUMMARY line.
+
+        The kernel prints the unit tests' results to its own log, which reaches
+        the console apart from the shell's output: the completion marker can
+        come before the last results and the SUMMARY, and those would never be
+        parsed. So read on, for a while, until the SUMMARY is there.
+        """
+        if KERNEL_UT_SUMMARY_RE.search(output):
+            return output
+
+        def saw_summary():
+            return KERNEL_UT_SUMMARY_RE.search(
+                clean_text(bytes(self.serial_data[self.command_offset:]))) is not None
+
+        try:
+            self.wait_for_marker(
+                saw_summary, float(self.config.get("kernel_ut_summary_seconds", 30)))
+        except BackendFailure as error:
+            # The parser fails a run that has no SUMMARY; say why there is none.
+            return clean_text(bytes(self.serial_data[self.command_offset:])) + \
+                "\n[ci_run] waiting for the SUMMARY: {}\n".format(error.reason)
+        return clean_text(bytes(self.serial_data[self.command_offset:]))
 
     def run_test(self, test):
         stdout_path, stderr_path = test_paths(test, self.logs_dir)
@@ -1231,6 +1269,8 @@ class SerialQemuBackend:
             return make_result(test, error.status, duration, exit_code, error.reason,
                                stdout_path, stderr_path, self.logs_dir, self.extra_logs())
 
+        if test["parser"] == "zircon_kernel_ut":
+            output = self.read_kernel_ut_summary(output)
         status, failure_reason, cases = parse_result(
             test["parser"], exit_code, False, output, test.get("success_string"),
             test.get("expect_exit_code"), test.get("skip_exit_code"))
