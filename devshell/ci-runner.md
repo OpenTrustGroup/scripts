@@ -130,7 +130,11 @@ imports one of its symbols. To fix a failure, compare the call with
 `syscalls.abigen`: shim it with `-Wl,--wrap` and a `__wrap_` function, as
 `zx_futex_wait` and `zx_cprng_draw` are, or fix the declaration. A caller that
 already uses this kernel's signature binds to the vDSO's `_zx_*` alias when the
-bare name is wrapped.
+bare name is wrapped. A coverage build also wraps the profile runtime's
+`_zx_vmo_create` and `_zx_vmar_map`; `std_runtime`'s `__real__zx_*` calls in
+those shims are compared with the kernel's `_zx_*` too. Such a build still
+fails the gate, because the profile runtime (`libprofiler_builtins`) is C
+without bitcode, so its own calls cannot be checked.
 
 `host.abi.zx_layout` runs `lib/zx_abi_layout_check.py`. It evaluates every
 `ZX_*`/`FDIO_*` constant and struct layout in this tree's headers with

@@ -147,10 +147,16 @@ class SymbolTableTest(unittest.TestCase):
     def test_canonical_symbol(self):
         self.assertEqual(z.canonical_symbol("__real_zx_futex_wait"), "zx_futex_wait")
         self.assertEqual(z.canonical_symbol("_zx_cprng_draw"), "zx_cprng_draw")
+        # A wrap of an underscore-prefixed syscall (std_runtime's coverage
+        # shims) calls __real__zx_*, which is the kernel's zx_* too.
+        self.assertEqual(z.canonical_symbol("__real__zx_vmar_map"), "zx_vmar_map")
         self.assertIsNone(z.canonical_symbol("memcpy"))
+        self.assertIsNone(z.canonical_symbol("__real_memcpy"))
+        self.assertIsNone(z.canonical_symbol("__real__memcpy"))
 
     def test_rlib_codegen_units_and_their_zx_imports(self):
-        obj = elf_with_undefined(["zx_cprng_draw", "_zx_vmar_map", "memcpy"])
+        obj = elf_with_undefined(["zx_cprng_draw", "_zx_vmar_map", "__real__zx_vmo_create",
+                                  "memcpy"])
         with tempfile.NamedTemporaryFile(suffix=".rlib", delete=False) as f:
             f.write(ar_archive([("lib.rmeta", b"meta"), ("std-abc.std.0.rcgu.o", obj),
                                 ("not_rust.o", obj)]))
@@ -160,7 +166,8 @@ class SymbolTableTest(unittest.TestCase):
             os.unlink(f.name)
         # Only rustc's codegen units count in a non-prebuilt archive.
         self.assertEqual(len(units), 1)
-        self.assertEqual(units[0].imports, {"zx_cprng_draw", "_zx_vmar_map"})
+        self.assertEqual(units[0].imports,
+                         {"zx_cprng_draw", "_zx_vmar_map", "__real__zx_vmo_create"})
         self.assertIsNone(units[0].bitcode)
 
 

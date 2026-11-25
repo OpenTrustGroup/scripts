@@ -149,10 +149,16 @@ def format_sig(name, sig):
 # Symbol tables.
 
 def canonical_symbol(name):
-    """The kernel syscall a link name binds to, or None if it is not one."""
-    for prefix in ("__real_", "_"):
-        if name.startswith(prefix) and name[len(prefix):].startswith("zx_"):
-            name = name[len(prefix):]
+    """The zx_ name of the syscall a link name stands for, or None.
+
+    The prefixes stack: a wrap of the vDSO's _zx_ alias calls __real__zx_*.
+    Callers test the result only; the name a call binds to is the link name
+    without __real_ (zx_X or _zx_X), which is what the kernel model is keyed by.
+    """
+    if name.startswith("__real_"):
+        name = name[len("__real_"):]
+    if name.startswith("_zx_"):
+        name = name[1:]
     return name if name.startswith("zx_") else None
 
 
