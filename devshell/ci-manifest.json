@@ -55,6 +55,26 @@
       },
       "connect_timeout_seconds": 120
     },
+    "venus-hee-userboot": {
+      "type": "venus_userboot",
+      "description": "Boots the venus-hee build, which has no user pager, as venus-userboot boots venus-ci's, with a test as the HEE's first user process: fx run-venus -H -z -9 -s 8 -2 512 -K userboot=<command> -K userboot.shutdown under the fx configuration out/venus-hee.config (see venus-hee-serial); the checkout's .config stays venus-ci's.",
+      "run_args": [
+        "-H",
+        "-z",
+        "-9",
+        "-s",
+        "8",
+        "-2",
+        "512"
+      ],
+      "fx_config": "out/venus-hee.config",
+      "ports": {
+        "hee": 54320,
+        "tee": 54321,
+        "ree": 54322
+      },
+      "connect_timeout_seconds": 120
+    },
     "venus-hee-serial": {
       "type": "venus_serial",
       "description": "Boots the venus-hee build, which ships and has no user pager, as venus-serial boots venus-ci's: fx run-venus -H -z -9 -s 8 -2 512 under the fx configuration out/venus-hee.config, which the CI build writes with fx --config out/venus-hee.config set-venus venus-hee out/venus-hee-gn and builds with fx --config out/venus-hee.config full-build; the checkout's .config, and the shared out/arm64 whose image run-venus otherwise boots, stay venus-ci's. No -D: venus-hee formats no fxfs /data.",
@@ -188,7 +208,8 @@
         "zircon.kernel.all",
         "zircon.kernel.all.hee",
         "target.zircon.core.hee",
-        "zircon.core.userboot"
+        "zircon.core.userboot",
+        "zircon.core.userboot.hee"
       ],
       "shards": {
         "host": {
@@ -204,11 +225,14 @@
           "backend": "venus-userboot"
         },
         "hee": {
-          "description": "Runs HEE serial-console tests on the venus-hee build, which has no user pager.",
-          "backend": "venus-hee-serial"
+          "description": "Runs tests on the venus-hee build, which has no user pager: its serial-console tests, and core-tests as its first user process.",
+          "backend": [
+            "venus-hee-serial",
+            "venus-hee-userboot"
+          ]
         },
         "board": {
-          "description": "Runs the tests the board stage maps onto the MT8668, the venus-serial and venus-userboot ones: the board stage passes --shard board with its --backend-map, so the host and venus-hee-serial tests, which would run on the CI host exactly as in the QEMU stage, are not run twice.",
+          "description": "Runs the tests the board stage maps onto the MT8668, the venus-serial and venus-userboot ones: the board stage passes --shard board with its --backend-map, so the host and venus-hee tests (venus-hee-serial, venus-hee-userboot), which would run on the CI host exactly as in the QEMU stage, are not run twice.",
           "backend": [
             "venus-serial",
             "venus-userboot"
@@ -1020,12 +1044,27 @@
     {
       "id": "zircon.core.userboot",
       "name": "Zircon core userboot tests",
-      "description": "Runs core-tests as the HEE's first user process, as fuchsia-2018's zircon.core.userboot does. venus-ci alone builds it (WITH_USER_PAGER), from the pager test sources: the pager tests that need the root resource, to create BTIs or to drive the kernel's eviction, return early in the pager-test that target.zircon.core starts from the shell, and run here. It passes when core-tests prints the success string, which it does only when every case passed.",
+      "description": "Runs core-tests as the HEE's first user process, as fuchsia-2018's zircon.core.userboot does. This one boots the venus-ci build, which has the user pager: the pager tests that need the root resource, to create BTIs or to drive the kernel's eviction, return early in the pager-test that target.zircon.core starts from the shell, and run here; zircon.core.userboot.hee runs core-tests on venus-hee. It passes when core-tests prints the success string, which it does only when every case passed.",
       "backend": "venus-userboot",
       "environment": "guest",
       "parser": "success_string",
       "shard_tags": [
         "userboot",
+        "zircon-core"
+      ],
+      "timeout_seconds": 300,
+      "command": "bin/core-tests",
+      "success_string": "***Core-test-successful!-MDd7/O65SuVZ23yGAaQG4CedYQGH9E1/58r73pSAVK0=***"
+    },
+    {
+      "id": "zircon.core.userboot.hee",
+      "name": "Zircon core userboot tests without the user pager",
+      "description": "Runs core-tests as the HEE's first user process on venus-hee, which has no user pager: every core test with the root resource, less the pager and zx_vmar_op_range cases, which answer ZX_ERR_NOT_SUPPORTED there. It shows that the kernel with the pager work switched off is not broken. NORA's zircon alone puts core-tests in venus-hee's /boot; GRT's venus-hee has none, where userboot would find no command and the machine would never power off, so a line built on GRT's zircon leaves this test out. It passes when core-tests prints the success string, which it does only when every case passed.",
+      "backend": "venus-hee-userboot",
+      "environment": "guest",
+      "parser": "success_string",
+      "shard_tags": [
+        "hee",
         "zircon-core"
       ],
       "timeout_seconds": 300,

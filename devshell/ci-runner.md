@@ -81,10 +81,10 @@ With both, the HEE shell prompt arrives at about 6 s.
 A `venus_serial` or `venus_userboot` backend boots the build the checkout's
 `.config` names, venus-ci in CI, unless it sets `"fx_config"`: a path, under
 the checkout, of an fx configuration of its own, which fx then reads instead
-(as `fx --config`). `venus-hee-serial` boots venus-hee, the build that ships
-without the user pager, that way, from `out/venus-hee.config`, for
-`zircon.kernel.all.hee` and `target.zircon.core.hee`; the CI build
-writes and builds it with
+(as `fx --config`). `venus-hee-serial` and `venus-hee-userboot` boot
+venus-hee, the build that ships without the user pager, that way, from
+`out/venus-hee.config`, for `zircon.kernel.all.hee`, `target.zircon.core.hee`
+and `zircon.core.userboot.hee`; the CI build writes and builds it with
 
 ```
 fx --config out/venus-hee.config set-venus venus-hee out/venus-hee-gn
@@ -108,9 +108,15 @@ would without the map, on the CI host. So the board stage also passes
 `--shard board`, which selects the `venus-serial` and `venus-userboot` tests,
 the ones its maps send to the board (`venus-userboot` only where the board's
 gate has its core step; otherwise `zircon.core.userboot` runs in QEMU there);
-without it, the host and `venus-hee-serial` tests would run again on the CI
-host exactly as in the QEMU stage. Never map `venus-hee-serial` to the board,
-which runs venus-ci.
+without it, the host and venus-hee tests (`venus-hee-serial`,
+`venus-hee-userboot`) would run again on the CI host exactly as in the QEMU
+stage. Never map `venus-hee-serial` or
+`venus-hee-userboot` to the board, which runs venus-ci.
+
+`zircon.core.userboot.hee` runs only where the zircon puts core-tests in
+venus-hee's /boot, which NORA's does and GRT's does not: on GRT's venus-hee a
+userboot that finds no command never powers the machine off, so a line built
+on GRT's zircon leaves the test out.
 
 These port numbers are also hard-coded in `run-venus`, so the manifest's `ports`
 block must match it. An interactive `fx run-venus` leaves a `soc_term` server
@@ -191,9 +197,11 @@ behave without it as it did before the pager port. Here that kernel is the
 venus-hee Zircon project, which ships, while the CI image builds venus-ci, which
 has the pager. The CI build builds venus-hee as well, and venus_all boots it:
 `zircon.kernel.all.hee` and `target.zircon.core.hee` run the kernel unit tests
-and the core tests on it, which take the pager-off paths a pager build never
-does. The Build stage's venus-hee pass builds its debug and release kernels,
-so both compile, and with them page.h's assertions of `vm_page`'s pre-pager
+and the core tests on it, and, where the zircon puts core-tests in venus-hee's
+/boot (NORA's), `zircon.core.userboot.hee` runs core-tests under userboot with
+the root resource; they take the pager-off paths a pager build never does.
+The Build stage's venus-hee pass builds its debug and release kernels, so both
+compile, and with them page.h's assertions of `vm_page`'s pre-pager
 layout. Nothing checks that venus-hee stays without the pager: with it, those
 tests would take the pager's paths and pass. That is by decision, as venus-hee
 is not meant to take the pager soon.
