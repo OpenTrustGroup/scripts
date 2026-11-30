@@ -1088,19 +1088,101 @@ def kernel_accepts(root):
     """Values the kernel accepts for a constant besides its own definition.
 
     The waiting syscalls map modern Fuchsia's INT64_MAX ZX_TIME_INFINITE to this
-    kernel's; the mapping's macro and its use are read from the source so the
-    check stops accepting the value if either goes away.
+    kernel's, or, on a kernel without that mapping, std_runtime does before
+    each syscall that takes a deadline; the mapping is read from the source so
+    the check stops accepting the value if it goes away.
     """
     accepted = {}
     try:
         with open(os.path.join(root, KERNEL_SYSCALLS_PRIV), errors="replace") as f:
             text = f.read()
     except OSError:
-        return accepted
+        text = ""
     if re.search(r"#define ZX_TIME_INFINITE_MODERN \(\(zx_time_t\)INT64_MAX\)", text) and \
             re.search(r"deadline >= ZX_TIME_INFINITE_MODERN \? ZX_TIME_INFINITE : deadline", text):
         accepted["ZX_TIME_INFINITE"] = {2 ** 63 - 1}
+    elif runtime_translates_deadlines(root):
+        accepted["ZX_TIME_INFINITE"] = {2 ** 63 - 1}
+    # std compares a process's return code with modern Fuchsia's
+    # ZX_TASK_RETCODE_EXCEPTION_KILL. A kernel that does not define it kills a
+    # process for an unhandled exception with the return code -1, like any
+    # other kill, so std's comparison never matches and it reports return code
+    # -1: a failure either way. Nothing passes the value to the kernel.
+    if not re.search(r"\bZX_TASK_RETCODE_EXCEPTION_KILL\b", kernel_headers_text(root)):
+        accepted["ZX_TASK_RETCODE_EXCEPTION_KILL"] = {(-1028) & (2 ** 64 - 1)}
     return accepted
+
+
+def kernel_headers_text(root):
+    """The text of the kernel's public zircon headers (types.h and syscalls/)."""
+    out = []
+    base = os.path.join(root, "zircon/system/public/zircon")
+    for d, _, files in os.walk(base):
+        for f in files:
+            if f.endswith(".h"):
+                with open(os.path.join(d, f), errors="replace") as h:
+                    out.append(h.read())
+    return "\n".join(out)
+
+
+# The rustc link templates that wrap std_runtime's syscalls into every Rust
+# binary and unit test.
+RUST_LINK_TEMPLATES = ["build/rust/rustc_binary.gni", "build/rust/rustc_library.gni"]
+SYSCALLS_ABIGEN = "zircon/system/public/zircon/syscalls.abigen"
+
+
+# The waiting syscalls OTG's kernels map INT64_MAX in ("Treat INT64_MAX
+# deadlines as infinite"), and std_runtime does for a kernel without that
+# mapping. zx_nanosleep and zx_timer_set keep their deadline in both.
+WAITING_SYSCALLS = ["zx_object_wait_one", "zx_object_wait_many", "zx_port_wait",
+                    "zx_futex_wait", "zx_channel_call"]
+
+
+def deadline_syscalls(root):
+    """The waiting syscalls this kernel has (from abigen) that take a deadline."""
+    names = set()
+    with open(os.path.join(root, SYSCALLS_ABIGEN), errors="replace") as f:
+        text = f.read()
+    for m in re.finditer(r"^syscall (\w+)[^\n]*\n\s*\(([^)]*)\)", text, re.M):
+        if re.search(r"\bdeadline: zx_time_t\b", m.group(2)) and \
+                "zx_" + m.group(1) in WAITING_SYSCALLS:
+            names.add("zx_" + m.group(1))
+    return names
+
+
+def runtime_translates_deadlines(root):
+    """Whether a kernel without the INT64_MAX mapping gets it from std_runtime.
+
+    Nebula's release kernel keeps UINT64_MAX as its only infinite deadline;
+    std_runtime then maps modern INT64_MAX to it for the waiting syscalls, as
+    __wrap_ functions that every Rust link wraps in. Read from
+    the sources, so the check stops accepting INT64_MAX if the mapping, a
+    wrapper or a link template's --wrap goes away.
+    """
+    try:
+        with open(os.path.join(root, STD_RUNTIME), errors="replace") as f:
+            rt = f.read()
+        links = []
+        for t in RUST_LINK_TEMPLATES:
+            with open(os.path.join(root, t), errors="replace") as f:
+                links.append(f.read())
+        wanted = deadline_syscalls(root)
+    except OSError:
+        return False
+    if not wanted or not re.search(
+            r"const ZX_TIME_INFINITE_MODERN: ZxTime = i64::MAX;", rt) or not re.search(
+            r"if deadline == ZX_TIME_INFINITE_MODERN \{ ZX_TIME_INFINITE as ZxTime \}", rt):
+        return False
+    for name in wanted:
+        wrapper = re.search(r"fn __wrap_%s\((.*?)\n\}" % name, rt, re.S)
+        if not wrapper or "kernel_deadline(deadline)" not in wrapper.group(1):
+            return False
+        flag = '"-Clink-arg=-Wl,--wrap=%s"' % name
+        # every rustc link site (two in rustc_binary.gni, one in rustc_library.gni)
+        if any(text.count(flag) < text.count('"-Clink-arg=-Wl,--wrap=zx_futex_wait"')
+               for text in links):
+            return False
+    return True
 
 
 def shim_const_types(root):

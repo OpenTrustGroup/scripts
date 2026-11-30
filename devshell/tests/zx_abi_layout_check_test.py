@@ -691,5 +691,66 @@ impl Vmo {
             self.assertIn("no zx-abi annotation", z.annotated(notes, tmp, "ZX_PLAIN", 3, {}))
 
 
+
+class KernelAcceptsTest(unittest.TestCase):
+    """INT64_MAX deadlines: from the kernel's mapping or from std_runtime's."""
+
+    ABIGEN = ("syscall nanosleep blocking\n    (deadline: zx_time_t)\n"
+              "    returns (zx_status_t);\n"
+              "syscall channel_call_noretry internal\n"
+              "    (handle: zx_handle_t, options: uint32_t, deadline: zx_time_t)\n"
+              "    returns (zx_status_t);\n"
+              "syscall port_wait blocking\n"
+              "    (handle: zx_handle_t, deadline: zx_time_t, packet: zx_port_packet_t[1] OUT)\n"
+              "    returns (zx_status_t);\n")
+    RUNTIME = ("const ZX_TIME_INFINITE_MODERN: ZxTime = i64::MAX;\n"
+               "fn kernel_deadline(deadline: ZxTime) -> ZxTime {\n"
+               "    if deadline == ZX_TIME_INFINITE_MODERN { ZX_TIME_INFINITE as ZxTime } "
+               "else { deadline }\n}\n"
+               "pub unsafe extern \"C\" fn __wrap_zx_nanosleep(deadline: ZxTime) -> ZxStatus {\n"
+               "    real_zx_nanosleep(kernel_deadline(deadline))\n}\n"
+               "pub unsafe extern \"C\" fn __wrap_zx_port_wait(h: ZxHandle, deadline: ZxTime)"
+               " -> ZxStatus {\n    real_zx_port_wait(h, kernel_deadline(deadline))\n}\n")
+    LINK = ('"-Clink-arg=-Wl,--wrap=zx_futex_wait",\n'
+            '"-Clink-arg=-Wl,--wrap=zx_nanosleep",\n'
+            '"-Clink-arg=-Wl,--wrap=zx_port_wait",\n')
+
+    def tree(self, runtime=RUNTIME, link=LINK, headers="#define ZX_TIME_INFINITE UINT64_MAX\n"):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        files = {z.SYSCALLS_ABIGEN: self.ABIGEN, z.STD_RUNTIME: runtime,
+                 "zircon/system/public/zircon/types.h": headers}
+        for t in z.RUST_LINK_TEMPLATES:
+            files[t] = link
+        for path, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+            with open(os.path.join(root, path), "w") as f:
+                f.write(text)
+        return root
+
+    def test_only_the_waiting_syscalls_are_checked(self):
+        # nanosleep keeps its deadline; channel_call_noretry is internal.
+        self.assertEqual(z.deadline_syscalls(self.tree()), {"zx_port_wait"})
+
+    def test_runtime_translation_is_accepted(self):
+        self.assertEqual(z.kernel_accepts(self.tree())["ZX_TIME_INFINITE"], {2 ** 63 - 1})
+
+    def test_a_missing_wrap_flag_is_not_accepted(self):
+        link = self.LINK.replace('"-Clink-arg=-Wl,--wrap=zx_port_wait",\n', "")
+        self.assertNotIn("ZX_TIME_INFINITE", z.kernel_accepts(self.tree(link=link)))
+
+    def test_a_wrapper_that_passes_the_deadline_through_is_not_accepted(self):
+        runtime = self.RUNTIME.replace("real_zx_port_wait(h, kernel_deadline(deadline))",
+                                       "real_zx_port_wait(h, deadline)")
+        self.assertNotIn("ZX_TIME_INFINITE", z.kernel_accepts(self.tree(runtime=runtime)))
+
+    def test_exception_kill_is_accepted_only_where_the_kernel_lacks_it(self):
+        kill = (-1028) & (2 ** 64 - 1)
+        self.assertEqual(z.kernel_accepts(self.tree())["ZX_TASK_RETCODE_EXCEPTION_KILL"], {kill})
+        headers = "#define ZX_TASK_RETCODE_EXCEPTION_KILL ((int64_t)-1028)\n"
+        self.assertNotIn("ZX_TASK_RETCODE_EXCEPTION_KILL",
+                         z.kernel_accepts(self.tree(headers=headers)))
+
+
 if __name__ == "__main__":
     unittest.main()
