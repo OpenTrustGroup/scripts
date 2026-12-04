@@ -213,7 +213,8 @@
         "target.crosvm.version",
         "target.crosvm.earlycon",
         "target.crosvm.hsm_probe",
-        "target.crosvm.hsm_probe_guest_stop"
+        "target.crosvm.hsm_probe_guest_stop",
+        "target.crosvm.serial_shell"
       ],
       "shards": {
         "host": {
@@ -953,6 +954,21 @@
         "/system/test/rust/hsm_probe_test",
         "hsm_probe_user_vm_ends_with_the_guest",
         "--exact"
+      ]
+    },
+    {
+      "id": "target.crosvm.serial_shell",
+      "name": "User VM shell over crosvm serial",
+      "description": "Runs crosvm run --hypervisor acrn in the tbox Linux guest, which plays the SOS, with the REE kernel and a busybox initramfs from the guest's test-utility disk. crosvm's 8250 raises its interrupt through the HSM's irqfd, which nebula injects into the user VM's vGIC, and reads its input from the tbox console. Passes when an arithmetic command typed at that console is run by the user VM's shell and its answer comes back. The test ends the user VM with end_user_vm before it stops the tbox guest.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 900,
+      "command": [
+        "/system/test/rust/crosvm_serial_shell_test"
       ]
     },
     {
