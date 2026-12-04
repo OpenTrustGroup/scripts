@@ -214,7 +214,8 @@
         "target.crosvm.earlycon",
         "target.crosvm.hsm_probe",
         "target.crosvm.hsm_probe_guest_stop",
-        "target.crosvm.serial_shell"
+        "target.crosvm.serial_shell",
+        "target.crosvm.hvc0_shell"
       ],
       "shards": {
         "host": {
@@ -954,6 +955,21 @@
         "/system/test/rust/hsm_probe_test",
         "hsm_probe_user_vm_ends_with_the_guest",
         "--exact"
+      ]
+    },
+    {
+      "id": "target.crosvm.hvc0_shell",
+      "name": "crosvm user VM shell on a virtio-pci console",
+      "description": "Runs crosvm run --hypervisor acrn with a virtio-pci console in the tbox guest, which plays the SOS: the console's MSI-X vectors go through crosvm's irqchip and /dev/acrn_hsm as ITS device and event IDs, which nebula injects through the ITS it emulates. The test types a command at hvc0, reads the shell's answer back, and checks in /proc/interrupts that the console's interrupts are ITS MSIs. The test ends the user VM with end_user_vm before it stops the tbox guest.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 900,
+      "command": [
+        "/system/test/rust/crosvm_hvc0_shell_test"
       ]
     },
     {
