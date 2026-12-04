@@ -989,6 +989,57 @@
       ]
     },
     {
+      "id": "target.crosvm.perf_blk",
+      "name": "crosvm user VM virtio-blk throughput",
+      "description": "Benchmark for the crosvm MVP exit report (OT-283), not part of venus_all. Boots the tbox Linux guest as the SOS and has crosvm boot a user VM with a virtio-pci console and a virtio-pci disk on a 16 MiB image in tbox's /tmp. Three times, the user VM writes 8 MiB to its raw disk in 64 KiB blocks and syncs it, drops the page cache and reads it back; the throughputs go to the debug log as UOS_BLK_BENCH lines. No threshold is asserted. The test ends the user VM with end_user_vm before it stops the tbox guest.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 1800,
+      "command": [
+        "/system/test/rust/crosvm_perf_test",
+        "perf_blk",
+        "--exact"
+      ]
+    },
+    {
+      "id": "target.crosvm.perf_ioreq_floor",
+      "name": "Raw ioreq round trip through /dev/acrn_hsm",
+      "description": "Benchmark for the crosvm MVP exit report (OT-283), not part of venus_all. Boots the tbox Linux guest as the SOS and runs hsm_probe --rounds 10000 three times: each run's bare-metal stub reads one MMIO register 10,000 times with no device model behind the probe, which timestamps each read as it picks it up. The gaps between reads, the floor of an MMIO round trip through nebula and the HSM, go to the debug log as HSM_PROBE_ROUNDS lines. No threshold is asserted. The test ends each run's user VM with end_user_vm before the next.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 1800,
+      "command": [
+        "/system/test/rust/crosvm_perf_test",
+        "perf_ioreq_floor",
+        "--exact"
+      ]
+    },
+    {
+      "id": "target.crosvm.perf_mmio",
+      "name": "crosvm user VM MMIO round trip",
+      "description": "Benchmark for the crosvm MVP exit report (OT-283), not part of venus_all. Boots the tbox Linux guest as the SOS and has crosvm boot a user VM with a virtio-pci console. Three times, the user VM's init maps the console's BAR 0 through sysfs and reads its common configuration's device_feature_select 10,000 times, timestamping each read; the gaps go to the debug log as UOS_MMIO_BENCH lines, to compare with target.crosvm.perf_ioreq_floor. No threshold is asserted. The test ends the user VM with end_user_vm before it stops the tbox guest.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 1800,
+      "command": [
+        "/system/test/rust/crosvm_perf_test",
+        "perf_mmio",
+        "--exact"
+      ]
+    },
+    {
       "id": "target.crosvm.serial_shell",
       "name": "User VM shell over crosvm serial",
       "description": "Runs crosvm run --hypervisor acrn in the tbox Linux guest, which plays the SOS, with the REE kernel and a busybox initramfs from the guest's test-utility disk. crosvm's 8250 raises its interrupt through the HSM's irqfd, which nebula injects into the user VM's vGIC, and reads its input from the tbox console. Passes when an arithmetic command typed at that console is run by the user VM's shell and its answer comes back. The test ends the user VM with end_user_vm before it stops the tbox guest.",
