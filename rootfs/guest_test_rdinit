@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+#
+# The first program of a Linux guest under test (rdinit= on its kernel command
+# line): gives the guest a root mount that pivot_root(2) can leave, then runs
+# the rootfs's own /init.
+#
+# The guest runs from its initramfs, and pivot_root refuses to move away from
+# the initial ramfs: that mount has no parent (EINVAL). crosvm jails each
+# device it emulates the way upstream crosvm does, with minijail, which pivots
+# the device's process into /var/empty. So bind-mount / onto a directory, move
+# that mount over /, and chroot into it: the root is then a mount with a
+# parent, holding the same files, and nothing is copied. A guest booted from a
+# disk root, as a product's is, does not need this.
+
+# exec cannot fall back: a failed exec ends PID 1. So check chroot first.
+command -v chroot >/dev/null &&
+    mkdir -p /.root &&
+    mount -o bind / /.root &&
+    cd /.root &&
+    mount -o move . / &&
+    exec chroot . /init
+
+echo "guest_test_rdinit: could not move the root; running /init as it is" >&2
+exec /init
