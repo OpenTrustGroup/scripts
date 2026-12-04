@@ -51,9 +51,12 @@ fx-command-run build-zircon ${ASAN_OPT} USE_CLANG=true WITH_SYZKALLER=${WITH_SYZ
 fx-command-run build-openssl
 # OTG: venus-ci's guest test disk carries the REE kernel for crosvm's user
 # VM (Jira OT-278), and the GN build copies it in. The kernel needs nothing
-# from the GN build (the REE rootfs does), so build it alone first.
+# from the GN build (the REE rootfs does), so build it alone first. So does
+# the busybox the user VM's initramfs takes (Jira OT-279), which the rootfs
+# generator builds before it packs anything from the GN build.
 if [[ "${ZIRCON_PROJECT}" == "venus-ci" ]]; then
   fx-command-run bazel-ree --target "//:linux-image-${BAZEL_CONFIG#linux_}"
+  fx-command-run bazel-ree --target "//:generate-cpio-rootfs"
 fi
 fx-command-run build
 
