@@ -210,7 +210,9 @@
         "target.zircon.core.hee",
         "zircon.core.userboot",
         "zircon.core.userboot.hee",
-        "target.crosvm.version"
+        "target.crosvm.version",
+        "target.crosvm.hsm_probe",
+        "target.crosvm.hsm_probe_guest_stop"
       ],
       "shards": {
         "host": {
@@ -906,7 +908,7 @@
     {
       "id": "target.crosvm.hsm_probe",
       "name": "User VM through /dev/acrn_hsm",
-      "description": "Runs the hsm_probe guest utility in the tbox Linux guest, which plays the SOS: it creates a user VM through /dev/acrn_hsm with memory from /dev/guest_memory_pool and a bare-metal stub, and serves the stub's MMIO accesses as ioreqs. Nebula launches the uos vmm for it. The probe holds the user VM, and the test stops the tbox guest to tear both down, so it starts from a guest that has just booted.",
+      "description": "Runs the hsm_probe guest utility in the tbox Linux guest, which plays the SOS: it creates a user VM through /dev/acrn_hsm with memory from /dev/guest_memory_pool and a bare-metal stub, and serves the stub's MMIO accesses as ioreqs. Nebula launches the uos vmm for it. The test ends the user VM with end_user_vm before it stops the tbox guest.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
@@ -915,7 +917,26 @@
       ],
       "timeout_seconds": 600,
       "command": [
-        "/system/test/rust/hsm_probe_test"
+        "/system/test/rust/hsm_probe_test",
+        "hsm_probe_user_vm_round_trip",
+        "--exact"
+      ]
+    },
+    {
+      "id": "target.crosvm.hsm_probe_guest_stop",
+      "name": "User VM ends with its SOS guest",
+      "description": "Runs the hsm_probe guest utility in the tbox Linux guest and leaves its user VM running, as a test that fails before it ends its VM does. It sees the uos vmm, stops the tbox guest, and checks that the uos vmm ends with it, since it runs in the SOS vmm's nested environment. It does so twice; the second probe reuses the first one's vmid.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 900,
+      "command": [
+        "/system/test/rust/hsm_probe_test",
+        "hsm_probe_user_vm_ends_with_the_guest",
+        "--exact"
       ]
     },
     {
