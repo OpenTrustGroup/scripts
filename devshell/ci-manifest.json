@@ -211,6 +211,7 @@
         "zircon.core.userboot",
         "zircon.core.userboot.hee",
         "target.crosvm.version",
+        "target.crosvm.earlycon",
         "target.crosvm.hsm_probe",
         "target.crosvm.hsm_probe_guest_stop"
       ],
@@ -903,6 +904,21 @@
       "command": [
         "/system/test/machina_unittests",
         "--gtest_filter=VirtioVsockTest.*"
+      ]
+    },
+    {
+      "id": "target.crosvm.earlycon",
+      "name": "crosvm boots a user VM to earlycon",
+      "description": "Runs crosvm run --hypervisor acrn in the tbox Linux guest, which plays the SOS: crosvm creates a user VM through /dev/acrn_hsm with memory from /dev/guest_memory_pool, loads the REE kernel from the guest's test-utility disk and serves its 8250 UART, which nebula traps for it. Passes when the user VM kernel's polled earlycon output, which crosvm writes to the tbox console, reaches the clocksource switch an fs_initcall makes. The test ends the user VM with end_user_vm before it stops the tbox guest.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 900,
+      "command": [
+        "/system/test/rust/crosvm_earlycon_test"
       ]
     },
     {
