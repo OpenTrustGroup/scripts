@@ -34,6 +34,20 @@ if [[ "${FUCHSIA_DEVSHELL_VERBOSITY}" -eq 1 ]]; then
   set -x
 fi
 
+# The aarch64 Linux GCC. NORA-dev's is the Arm GNU Toolchain, which
+# .prebuilts_config names as ARM_GNU_AARCH64_TOOLCHAIN_HOME beside NORA's
+# Linaro GCC: it takes Linaro's place under Linaro's names, which the
+# build and the commands here read. Its tools are named by its triple,
+# aarch64-none-linux-gnu.
+function fx-aarch64-linux-gcc-select {
+  if [[ -n "${ARM_GNU_AARCH64_TOOLCHAIN_HOME}" ]]; then
+    LINARO_AARCH64_TOOLCHAIN_HOME="${ARM_GNU_AARCH64_TOOLCHAIN_HOME}"
+    LINARO_AARCH64_TRIPLE=aarch64-none-linux-gnu
+  else
+    LINARO_AARCH64_TRIPLE=aarch64-linux-gnu
+  fi
+}
+
 function fx-config-read-if-present {
   if [[ ! -f "${FUCHSIA_CONFIG}" ]]; then
     return 1
@@ -43,7 +57,8 @@ function fx-config-read-if-present {
 
   if [[ -f "${PREBUILTS_CONFIG}" ]]; then
     source ${PREBUILTS_CONFIG}
-    export LINARO_AARCH64_CROSS_COMPILE="${LINARO_AARCH64_TOOLCHAIN_HOME}/bin/aarch64-linux-gnu-"
+    fx-aarch64-linux-gcc-select
+    export LINARO_AARCH64_CROSS_COMPILE="${LINARO_AARCH64_TOOLCHAIN_HOME}/bin/${LINARO_AARCH64_TRIPLE}-"
     export ANDROID_NDK_HOME
   fi
 
@@ -68,6 +83,7 @@ function fx-prebuilts-config-read-if-present {
   fi
 
   source ${PREBUILTS_CONFIG}
+  fx-aarch64-linux-gcc-select
 
   # Paths are relative to FUCHSIA_DIR unless they're absolute paths.
   if [[ "${LINARO_AARCH64_TOOLCHAIN_HOME:0:1}" != "/" ]]; then
@@ -89,7 +105,7 @@ function fx-prebuilts-config-read-if-present {
     ANDROID_NDK_HOME="${FUCHSIA_DIR}/${ANDROID_NDK_HOME}"
   fi
 
-  export LINARO_AARCH64_CROSS_COMPILE="${LINARO_AARCH64_TOOLCHAIN_HOME}/bin/aarch64-linux-gnu-"
+  export LINARO_AARCH64_CROSS_COMPILE="${LINARO_AARCH64_TOOLCHAIN_HOME}/bin/${LINARO_AARCH64_TRIPLE}-"
   export GOSDK_HOME ANDROID_NDK_HOME
 
   return 0

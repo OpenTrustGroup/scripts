@@ -23,5 +23,4 @@ if [[ ! -n ${target_file} ]]; then
 fi
 
 echo "target file: ${target_file}"
-readonly GCC_TOOLCHAIN_PATH="$(dirname ${LINARO_AARCH64_CROSS_COMPILE})/../"
-${GCC_TOOLCHAIN_PATH}/bin/aarch64-linux-gnu-addr2line -Cipfe ${target_file}
+${LINARO_AARCH64_CROSS_COMPILE}addr2line -Cipfe ${target_file}

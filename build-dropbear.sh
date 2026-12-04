@@ -13,7 +13,7 @@ readonly ROOT_DIR="$(dirname "${SCRIPT_DIR}")"
 
 readonly HOST_ARCH="$(uname -m)"
 readonly HOST_OS="$(uname | tr '[:upper:]' '[:lower:]')"
-readonly HOST_TRIPLE="aarch64-linux-gnu"
+readonly HOST_TRIPLE="$(${LINARO_AARCH64_CROSS_COMPILE}gcc -dumpmachine)"
 
 readonly GCC_TOOLCHAIN_PATH="$(dirname ${LINARO_AARCH64_CROSS_COMPILE})/../"
 readonly DROPBEAR_CC="${LINARO_AARCH64_CROSS_COMPILE}gcc"

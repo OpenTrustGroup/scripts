@@ -22,5 +22,4 @@ if [[ ! -n ${target_file} ]]; then
   exit 1
 fi
 
-readonly GCC_TOOLCHAIN_PATH="$(dirname ${LINARO_AARCH64_CROSS_COMPILE})/../"
-${GCC_TOOLCHAIN_PATH}/bin/aarch64-linux-gnu-objdump -D ${target_file}
+${LINARO_AARCH64_CROSS_COMPILE}objdump -D ${target_file}
