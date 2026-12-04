@@ -215,7 +215,8 @@
         "target.crosvm.hsm_probe",
         "target.crosvm.hsm_probe_guest_stop",
         "target.crosvm.serial_shell",
-        "target.crosvm.hvc0_shell"
+        "target.crosvm.hvc0_shell",
+        "target.crosvm.blk_rootfs"
       ],
       "shards": {
         "host": {
@@ -906,6 +907,21 @@
       "command": [
         "/system/test/machina_unittests",
         "--gtest_filter=VirtioVsockTest.*"
+      ]
+    },
+    {
+      "id": "target.crosvm.blk_rootfs",
+      "name": "User VM root on a crosvm virtio-pci disk",
+      "description": "Boots the tbox Linux guest, which plays the SOS, and has crosvm boot a user VM through /dev/acrn_hsm with a virtio-pci console and a virtio-pci disk on a blank image in tbox's /tmp. The user VM's init formats the disk, moves its root filesystem onto it and runs a shell on hvc0; a file written there must read back after the page cache is dropped. The devices' queue notifies are doorbells: crosvm makes each virtio-pci notification page a bell trap before the user VM starts and assigns an HSM ioeventfd per queue when its device activates; the test requires crosvm to report doorbells, and every notify, the boot's included, to go through an HSM ioeventfd or crosvm's drain of the HSM's list (a write that comes before its ioeventfd is assigned), none synchronously and none lost. The test ends the user VM with end_user_vm before it stops the tbox guest.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 900,
+      "command": [
+        "/system/test/rust/crosvm_blk_rootfs_test"
       ]
     },
     {
