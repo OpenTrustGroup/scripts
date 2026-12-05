@@ -36,6 +36,32 @@
       "shutdown_command": "dm shutdown",
       "qemu_exit_timeout_seconds": 15
     },
+    "venus-fake-tee-serial": {
+      "type": "venus_serial",
+      "description": "Boots venus as venus-serial does, with kernel.fake-tee=true on the HEE command line (run-venus -K): on a kernel built with it (GRT's zircon's venus-ci, WITH_FAKE_TEE), a stand-in answers the Nebula TEE's VM calls, so that the kernel keeps TEE vm registrations under QEMU as it does on a board with the TEE. A kernel without it, NORA's zircon among them, ignores the option and has no TEE.",
+      "run_args": [
+        "-H",
+        "-z",
+        "-9",
+        "-s",
+        "8",
+        "-2",
+        "512",
+        "-D",
+        "-K",
+        "kernel.fake-tee=true"
+      ],
+      "ports": {
+        "hee": 54320,
+        "tee": 54321,
+        "ree": 54322
+      },
+      "connect_timeout_seconds": 120,
+      "boot_timeout_seconds": 600,
+      "prompt": "$ ",
+      "shutdown_command": "dm shutdown",
+      "qemu_exit_timeout_seconds": 15
+    },
     "venus-userboot": {
       "type": "venus_userboot",
       "description": "Boots venus through fx run-venus -H -z -9 -s 8 -2 512 with a test as the HEE's first user process: run-venus -K puts userboot=<command> and userboot.shutdown on the HEE command line alone, userboot starts the command from the boot filesystem with the root resource, and the machine powers off when it exits. Each test boots its own machine; the HEE console is its output.",
@@ -216,7 +242,9 @@
         "target.crosvm.hsm_probe_guest_stop",
         "target.crosvm.serial_shell",
         "target.crosvm.hvc0_shell",
-        "target.crosvm.blk_rootfs"
+        "target.crosvm.blk_rootfs",
+        "target.zircon.tee_vm",
+        "target.crosvm.hsm_probe_guest_stop.fake_tee"
       ],
       "shards": {
         "host": {
@@ -224,8 +252,11 @@
           "backend": "host"
         },
         "serial": {
-          "description": "Runs HEE serial-console target tests.",
-          "backend": "venus-serial"
+          "description": "Runs HEE serial-console target tests, on venus-serial and on venus-fake-tee-serial.",
+          "backend": [
+            "venus-serial",
+            "venus-fake-tee-serial"
+          ]
         },
         "userboot": {
           "description": "Runs tests as the HEE's first user process, one boot each.",
@@ -974,6 +1005,23 @@
       ]
     },
     {
+      "id": "target.crosvm.hsm_probe_guest_stop.fake_tee",
+      "name": "User VM ends with its SOS guest, TEE vms kept",
+      "description": "target.crosvm.hsm_probe_guest_stop on venus-fake-tee-serial, where the kernel keeps the TEE vm registrations a TEE would: the second round's START_VM registers again the TEE vm of the user VM the first round's guest stop killed, whose vmm never destroyed it, and fails (-10, tee vm already exists) unless the kernel released it with the SOS guest that registered it. Without the stand-in TEE (NORA's zircon) it is target.crosvm.hsm_probe_guest_stop again.",
+      "backend": "venus-fake-tee-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "guest"
+      ],
+      "timeout_seconds": 900,
+      "command": [
+        "/system/test/rust/hsm_probe_test",
+        "hsm_probe_user_vm_ends_with_the_guest",
+        "--exact"
+      ]
+    },
+    {
       "id": "target.crosvm.hvc0_shell",
       "name": "crosvm user VM shell on a virtio-pci console",
       "description": "Runs crosvm run --hypervisor acrn with a virtio-pci console in the tbox guest, which plays the SOS: the console's MSI-X vectors go through crosvm's irqchip and /dev/acrn_hsm as ITS device and event IDs, which nebula injects through the ITS it emulates. The test types a command at hvc0, reads the shell's answer back, and checks in /proc/interrupts that the console's interrupts are ITS MSIs. The test ends the user VM with end_user_vm before it stops the tbox guest.",
@@ -1205,6 +1253,24 @@
         "runtests",
         "-t",
         "debugger-test",
+        "/system/test/sys"
+      ]
+    },
+    {
+      "id": "target.zircon.tee_vm",
+      "name": "TEE vm registrations go with their guest",
+      "description": "Runs tee-vm-test on venus-fake-tee-serial: a guest closed without zx_guest_tee_vm_destroy() leaves its TEE vms registrable again, a TEE vm destroyed and registered again through another guest stays with that one, a guest's closing leaves other guests' TEE vms registered, and a guest's closing returns, saying why, when the stand-in TEE holds VM_DESTROYED (about 15 s) or keeps answering it busy (about 10 s). GRT's zircon's venus-ci alone installs the test; elsewhere runtests -t finds nothing to run and passes.",
+      "backend": "venus-fake-tee-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zircon-core"
+      ],
+      "timeout_seconds": 120,
+      "command": [
+        "runtests",
+        "-t",
+        "tee-vm-test",
         "/system/test/sys"
       ]
     },

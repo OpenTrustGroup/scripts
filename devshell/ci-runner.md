@@ -102,6 +102,16 @@ shares the TF-A, REE and TEE outputs with venus-ci's, which it builds alike
 them as venus-ci expects. When the file is missing, the backend fails with how
 to build it.
 
+`venus-fake-tee-serial` boots venus-ci as `venus-serial` does, with
+`-K kernel.fake-tee=true`: on GRT's zircon, whose venus-ci is built
+WITH_FAKE_TEE, a stand-in then answers the Nebula TEE's VM calls, and the
+kernel keeps TEE vm registrations under QEMU as it does with the TEE, which
+`target.zircon.tee_vm` and `target.crosvm.hsm_probe_guest_stop.fake_tee` need.
+A kernel without the stand-in ignores the option. The board never runs the
+backend: it has the TEE itself, and the `board` shard leaves the backend out.
+Its tests come last in `venus_all`, so that the switch from `venus-serial`
+costs one boot.
+
 `--backend-map` changes only where a test runs: the selected tests whose
 backend it maps run on the board, and every other selected test runs as it
 would without the map, on the CI host. So the board stage also passes
