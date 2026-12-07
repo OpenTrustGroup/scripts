@@ -201,7 +201,8 @@
         "zircon.core.userboot.hee",
         "target.vmm.virtio_integration",
         "target.zircon.core",
-        "target.zircon.debugger"
+        "target.zircon.debugger",
+        "target.zircon.hypervisor"
       ],
       "shards": {
         "host": {
@@ -1046,6 +1047,24 @@
         "runtests",
         "-t",
         "debugger-test",
+        "/system/test/sys"
+      ]
+    },
+    {
+      "id": "target.zircon.hypervisor",
+      "name": "Hypervisor system call tests",
+      "description": "Runs hypervisor-test: small guests on the HEE's hypervisor exercise zx_vcpu_resume and its exits, traps and vCPU state, and Nebula's zx_guest_remove_trap and zx_vcpu_inject_exception. A guest access that no trap and no memory covers is a data abort the guest takes at the access, from EL1 and from EL0, and returns from, where upstream's zx_vcpu_resume fails; an abort zx_vcpu_inject_exception injects after a trapped access returns to that access; a removed trap no longer takes an access, which is then an abort; and a trap removed while its vCPU waits to queue a packet goes once the vCPU has queued it, with the packets the port still held.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zircon-core"
+      ],
+      "timeout_seconds": 300,
+      "command": [
+        "runtests",
+        "-t",
+        "hypervisor-test",
         "/system/test/sys"
       ]
     },
