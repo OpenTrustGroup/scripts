@@ -76,7 +76,7 @@ proc connect_to_world {world mypid} {
 # With an active hypervisor (run-venus -z) the SOS is a guest of the HEE's
 # VMM: its kernel log (console=vmlog-sink0) goes to the HEE debuglog, as
 # [VM:n] lines on the HEE serial port, and its shell runs on hvc0, the VMM's
-# virtio-console, which \`vmm shell\` on the HEE console attaches to (Ctrl-D
+# virtio-console, which \`vmm shell\` on the HEE console attaches to (Ctrl-]
 # detaches). The REE serial port stays silent.
 #
 # vmm shell passes on one key per poll of its input and holds back what
@@ -114,7 +114,7 @@ proc sos_attach {hee secs} {
 
 # Detach the HEE console from the SOS shell, back to the HEE shell.
 proc sos_detach {hee} {
-    send -i \$hee "\x04"
+    send -i \$hee "\x1d"
     set timeout 15
     expect {
         -i \$hee timeout {
