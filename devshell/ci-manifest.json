@@ -163,6 +163,7 @@
         "host.abi.zx_ir_selftest",
         "host.abi.zx_layout_selftest",
         "target.guest.fl_encrypted_round",
+        "target.guest.fl_llama_round",
         "target.guest.openddk_manager",
         "target.guest.vsock",
         "target.guest.vsock_perf",
@@ -865,7 +866,7 @@
     {
       "id": "target.rust.fl_model",
       "name": "fl_model crate unit tests",
-      "description": "Runs the federated-learning model crate's unit tests on target: the lora8 LoRA adapter's loss falls over three rounds of training and averaging, and a malformed or non-finite parameter blob is refused.",
+      "description": "Runs the federated-learning model crate's unit tests on target: the lora8 LoRA adapter's loss falls over three rounds of training and averaging, and a malformed or non-finite parameter blob is refused; the GGUF reader reads and bounds a model file and FedAvg averages GGUF models into a template, matching tensors by name; the llama model parses fl_llama's result and refuses a blob of another shape or with non-finite values. The llama tests that run a stand-in fl_llama script are Linux-only, as the target cannot exec a script; target.guest.fl_llama_round covers the real tool.",
       "backend": "venus-serial",
       "environment": "guest",
       "shard_tags": [
@@ -1122,7 +1123,29 @@
       ],
       "timeout_seconds": 900,
       "command": [
-        "/system/test/rust/fl_encrypted_round_test"
+        "/system/test/rust/fl_encrypted_round_test",
+        "edge_and_aggregator_complete_an_encrypted_round",
+        "--exact"
+      ]
+    },
+    {
+      "id": "target.guest.fl_llama_round",
+      "name": "encrypted federated-learning rounds of a llama.cpp model between two guests",
+      "description": "As target.guest.fl_encrypted_round, but the edge fine-tunes stories260K, a 292,800-parameter Llama 2 architecture model, with llama.cpp (fl_llama, every parameter, one thread) on its local stories, and the aggregator averages the GGUF models it sends (FedAvg per tensor). Each round the whole 1.2 MB model crosses the bus only as AES-256-GCM ciphertext under the round key; the edge's loss on its local text must fall every round and end below three quarters of where it started, its loss on held-out stories is reported every round, and no plaintext canary is seen on the bus.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "skip_backends": {
+        "venus-serial": "llama.cpp's training takes about 15 minutes under TCG; it runs on the MT8668 board, in about 5"
+      },
+      "timeout_seconds": 1500,
+      "command": [
+        "/system/test/rust/fl_encrypted_round_test",
+        "llama_model_learns_over_encrypted_rounds",
+        "--exact"
       ]
     }
   ]
