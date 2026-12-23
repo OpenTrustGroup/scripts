@@ -548,6 +548,8 @@
       ],
       "timeout_seconds": 60,
       "skip_exit_code": 77,
+      "disabled": true,
+      "disabled_reason": "NORA's test image (garnet/packages/nora_ci) has no asan_smoke; NORA-dev's (nora_ci_dev) adds it.",
       "command": "/system/bin/asan_smoke bounds"
     },
     {
@@ -563,6 +565,8 @@
       "timeout_seconds": 60,
       "expect_exit_code": 1,
       "skip_exit_code": 77,
+      "disabled": true,
+      "disabled_reason": "NORA's test image (garnet/packages/nora_ci) has no asan_smoke; NORA-dev's (nora_ci_dev) adds it.",
       "command": "/system/bin/asan_smoke stack"
     },
     {
@@ -578,6 +582,8 @@
       "timeout_seconds": 60,
       "expect_exit_code": 1,
       "skip_exit_code": 77,
+      "disabled": true,
+      "disabled_reason": "NORA's test image (garnet/packages/nora_ci) has no asan_smoke; NORA-dev's (nora_ci_dev) adds it.",
       "command": "/system/bin/asan_smoke heap"
     },
     {
@@ -592,6 +598,8 @@
       ],
       "timeout_seconds": 60,
       "skip_exit_code": 77,
+      "disabled": true,
+      "disabled_reason": "NORA's test image (garnet/packages/nora_ci) has no asan_smoke; NORA-dev's (nora_ci_dev) adds it.",
       "command": "/system/bin/asan_smoke_rs bounds"
     },
     {
@@ -607,6 +615,8 @@
       "timeout_seconds": 60,
       "expect_exit_code": 1,
       "skip_exit_code": 77,
+      "disabled": true,
+      "disabled_reason": "NORA's test image (garnet/packages/nora_ci) has no asan_smoke; NORA-dev's (nora_ci_dev) adds it.",
       "command": "/system/bin/asan_smoke_rs stack"
     },
     {
@@ -622,6 +632,8 @@
       "timeout_seconds": 60,
       "expect_exit_code": 1,
       "skip_exit_code": 77,
+      "disabled": true,
+      "disabled_reason": "NORA's test image (garnet/packages/nora_ci) has no asan_smoke; NORA-dev's (nora_ci_dev) adds it.",
       "command": "/system/bin/asan_smoke_rs heap"
     },
     {
