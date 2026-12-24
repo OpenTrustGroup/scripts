@@ -241,6 +241,51 @@ def check_venus_fx_config(root, failures):
               read(seen).strip() if os.path.exists(seen) else None))
 
 
+class StdioVenusBackend(ci_run.VenusSerialBackend):
+    # A venus backend to run_test_once, on the fake guest's stdin and stdout.
+    start = ci_run.SerialQemuBackend.start
+    send = ci_run.SerialQemuBackend.send
+    read_available = ci_run.SerialQemuBackend.read_available
+    drain_serial = ci_run.SerialQemuBackend.drain_serial
+
+
+def check_backend_switch_keeps_logs(root, fuchsia_dir, failures):
+    # Two venus backends take turns on the same serial ports. The one that has
+    # to make way goes on where it was: its log keeps both boots, and its
+    # restarts stay counted.
+    logs_dir = os.path.join(root, "switch", "logs")
+    os.makedirs(logs_dir)
+    config = dict(CONFIG, type="venus_serial")
+    manifest = {"backends": {"venus-a": config, "venus-b": config}}
+    serial = {}
+    real = ci_run.VenusSerialBackend
+    ci_run.VenusSerialBackend = StdioVenusBackend
+    results = []
+    try:
+        for backend, command, timeout in (("venus-a", "hang", 2), ("venus-a", "say first", 10),
+                                          ("venus-b", "say other", 10),
+                                          ("venus-a", "say second", 10)):
+            test = dict(make_test("t.{}".format(len(results)), command, timeout),
+                        backend=backend)
+            results.append(ci_run.run_test_once(manifest, test, fuchsia_dir, logs_dir, {},
+                                                serial)["status"])
+            running = [name for name, b in serial.items()
+                       if b.process and b.process.poll() is None]
+            check(failures, set(running) <= {backend},
+                  "switch: {} still ran beside {}".format(running, backend))
+    finally:
+        for backend in serial.values():
+            backend.close()
+        ci_run.VenusSerialBackend = real
+    check(failures, results == [ci_run.STATUS_TIMEOUT] + [ci_run.STATUS_PASSED] * 3,
+          "switch: the tests reported {}".format(results))
+    log = read(os.path.join(logs_dir, "venus-a.serial.log"))
+    check(failures, log.count("fake guest booting") == 3,
+          "switch: the log keeps {} of the 3 boots".format(log.count("fake guest booting")))
+    check(failures, serial["venus-a"].restarts == 1,
+          "switch: {} restarts counted, not 1".format(serial["venus-a"].restarts))
+
+
 def check_timeout_restarts_guest(root, fuchsia_dir, failures):
     backend = new_backend(root, fuchsia_dir, "restart")
     try:
@@ -354,6 +399,7 @@ def main():
         check_venus_fx_config(root, failures)
         check(failures, check_kernel_ut_late_failure() == ci_run.STATUS_FAILED,
               "kernel ut: a SUMMARY counting a failure was not a failure")
+        check_backend_switch_keeps_logs(root, fuchsia_dir, failures)
         check_timeout_restarts_guest(root, fuchsia_dir, failures)
         check_timeout_without_restart(root, fuchsia_dir, failures)
         check_restarts_are_capped(root, fuchsia_dir, failures)

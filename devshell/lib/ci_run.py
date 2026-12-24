@@ -1003,7 +1003,7 @@ class SerialQemuBackend:
             return
         run_args = [str(arg) for arg in self.config.get("run_args", ["-k"])]
         run_args = drop_kvm_for_foreign_arch(run_args, self.fuchsia_dir)
-        self.serial_log = open(self.serial_log_path, self.log_mode(), encoding="utf-8")
+        self.serial_log = open(self.serial_log_path, "a", encoding="utf-8")
         cmd = [self.fx(), "run"] + run_args
         try:
             self.process = subprocess.Popen(
@@ -1025,17 +1025,16 @@ class SerialQemuBackend:
                     STATUS_FAILED, "failed to launch QEMU serial console: {}".format(error))
             raise self.boot_failure
 
-    def log_mode(self):
-        # A guest started again after a timeout writes on after the logs of
-        # the one it replaces.
-        return "a" if self.restarts else "w"
-
+    # A guest started again writes on after the logs of the one it replaces,
+    # so start() opens them to append; run_tests empties the log directory
+    # before the first test. These lines mark where the old guest ends.
     RESTART_NOTE = "\n[ci-run: a test timed out; killing the guest, the next test boots another]\n"
+    STOP_NOTE = "\n[ci-run: shutting the guest down for another backend's test]\n"
 
-    def note_restart(self):
-        """Marks in the guest's logs where the old guest ends."""
-        if self.serial_log:
-            self.serial_log.write(self.RESTART_NOTE)
+    def note_in_logs(self, note):
+        """Writes a line of ci-run's own to the guest's logs."""
+        if self.serial_log and not self.serial_log.closed:
+            self.serial_log.write(note)
             self.serial_log.flush()
 
     def may_restart(self):
@@ -1050,10 +1049,25 @@ class SerialQemuBackend:
             self.drain_serial()
         except (BackendFailure, OSError):
             pass
-        self.note_restart()
+        self.note_in_logs(self.RESTART_NOTE)
         self.close(shutdown=False)
-        self.process = None
         self.restarts += 1
+        self.forget_guest()
+
+    def stop(self):
+        """Shuts the guest down; the backend's next test boots another.
+
+        The backend itself stays, and with it the count of restarts and a boot
+        that failed: a new object would start both, and the logs, afresh.
+        """
+        if self.process:
+            self.note_in_logs(self.STOP_NOTE)
+        # Also with no process: a boot that failed early may hold the ports.
+        self.close()
+        self.forget_guest()
+
+    def forget_guest(self):
+        self.process = None
         # The serial log already holds everything the old guest said. Drop it
         # here, so that the next boot waits for a prompt of its own rather than
         # matching one the old guest printed, and a failed boot reports only
@@ -1452,10 +1466,10 @@ class VenusSerialBackend(SerialQemuBackend):
         try:
             self.bind_ports()
             self.closed_worlds = set()
-            self.serial_log = open(self.serial_log_path, self.log_mode(), encoding="utf-8")
+            self.serial_log = open(self.serial_log_path, "a", encoding="utf-8")
             for world, path in self.world_log_paths.items():
-                self.world_logs[world] = open(path, self.log_mode(), encoding="utf-8")
-            self.run_log = open(self.run_log_path, self.log_mode(), encoding="utf-8")
+                self.world_logs[world] = open(path, "a", encoding="utf-8")
+            self.run_log = open(self.run_log_path, "a", encoding="utf-8")
             cmd = [self.fx(), "run-venus"] + self.run_args()
             self.process = subprocess.Popen(
                 cmd,
@@ -1536,11 +1550,11 @@ class VenusSerialBackend(SerialQemuBackend):
             extra["{}_log".format(world)] = os.path.relpath(path, logs_root)
         return extra
 
-    def note_restart(self):
-        SerialQemuBackend.note_restart(self)
+    def note_in_logs(self, note):
+        SerialQemuBackend.note_in_logs(self, note)
         for log in list(self.world_logs.values()) + [self.run_log]:
             if log and not log.closed:
-                log.write(self.RESTART_NOTE)
+                log.write(note)
                 log.flush()
 
     def close(self, shutdown=True):
@@ -2122,9 +2136,9 @@ def run_test_once(manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_b
         # uses the same serial ports, and two QEMUs running at once once cost a
         # console the start of a command, as venus_userboot notes below. Shut
         # the other down; its next test boots it again.
-        for name, serial in list(serial_backends.items()):
+        for name, serial in serial_backends.items():
             if name != backend_name and isinstance(serial, VenusSerialBackend):
-                serial_backends.pop(name).close()
+                serial.stop()
         qemu = serial_backends.setdefault(
             backend_name, VenusSerialBackend(backend_name, backend, fuchsia_dir, logs_dir))
         return qemu.run_test(test)
@@ -2136,9 +2150,9 @@ def run_test_once(manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_b
         # keep: both use the same serial ports, and with two QEMUs running the
         # serial venus's console once lost the start of the next command typed
         # into it. Shut that venus down; the next serial test boots another.
-        for name, serial in list(serial_backends.items()):
+        for serial in serial_backends.values():
             if isinstance(serial, VenusSerialBackend):
-                serial_backends.pop(name).close()
+                serial.stop()
         qemu = VenusUserbootBackend(backend_name, backend, fuchsia_dir, logs_dir)
         return qemu.run_test(test)
     if backend_type == "board_serial":
