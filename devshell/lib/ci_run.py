@@ -732,6 +732,10 @@ def parse_success_string(output, success_string):
 
 
 RUNTESTS_RAN_NONE = re.compile(r"^\s*SUMMARY: Ran 0 tests:", re.MULTILINE)
+# A Rust test binary's result when its name filter matched no test. A crate
+# that has no tests has 0 filtered out.
+LIBTEST_MATCHED_NONE = re.compile(
+    r"\b0 passed; 0 failed; 0 ignored; 0 measured; [1-9]\d* filtered out")
 
 
 def parse_result(parser, exit_code, timed_out, output="", success_string=None,
@@ -757,6 +761,9 @@ def parse_result(parser, exit_code, timed_out, output="", success_string=None,
         # directory that is missing, or a -t name that nothing has.
         if exit_code == 0 and RUNTESTS_RAN_NONE.search(clean_text(output)):
             return STATUS_FAILED, "runtests found no test to run", None
+        # A Rust test binary does the same for a name that nothing has.
+        if exit_code == 0 and LIBTEST_MATCHED_NONE.search(clean_text(output)):
+            return STATUS_FAILED, "the test name matched no test", None
         status = status_from_exit_code(exit_code)
         if status == STATUS_FAILED:
             return status, "command exited with status {}".format(exit_code), None

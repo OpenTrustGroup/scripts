@@ -75,6 +75,12 @@ def fake_guest():
                 # As runtests: 0 when no test failed, also when it ran none.
                 out("\r\nSUMMARY: Ran {} tests: 0 failed (0.001 sec)\r\n".format(words[1]))
                 rc = 0
+            elif words[0] == "libtest":
+                # As a Rust test binary: 0 also when the name matched no test.
+                out("\r\nrunning {0} tests\r\n\r\ntest result: ok. {0} passed; 0 failed; "
+                    "0 ignored; 0 measured; {1} filtered out; finished in 0.00s\r\n".format(
+                        words[1], words[2]))
+                rc = 0
             elif words[0] == "exit_with":
                 rc = int(words[1])
             elif words[0] == "kut":
@@ -269,6 +275,23 @@ class StdioVenusBackend(ci_run.VenusSerialBackend):
     drain_serial = ci_run.SerialQemuBackend.drain_serial
 
 
+def check_libtest_name_matched_none(root, fuchsia_dir, failures):
+    # A Rust test binary exits 0 when the name it is given matches no test (a
+    # test since renamed), which must not pass; a crate without tests may.
+    backend = new_backend(root, fuchsia_dir, "libtest")
+    try:
+        results = {args: backend.run_test(make_test("t.lib{}_{}".format(*args),
+                                                    "libtest {} {}".format(*args), 10))
+                   for args in ((0, 2), (0, 0), (1, 1), (10, 0))}
+    finally:
+        backend.close()
+    for (ran, filtered), result in results.items():
+        want = ci_run.STATUS_FAILED if (ran, filtered) == (0, 2) else ci_run.STATUS_PASSED
+        check(failures, result["status"] == want,
+              "libtest: {} run, {} filtered out reported {}".format(
+                  ran, filtered, result["status"]))
+
+
 def check_backend_switch_keeps_logs(root, fuchsia_dir, failures):
     # Two venus backends take turns on the same serial ports. The one that has
     # to make way goes on where it was: its log keeps both boots, and its
@@ -445,6 +468,7 @@ def main():
         check(failures, check_kernel_ut_late_failure() == ci_run.STATUS_FAILED,
               "kernel ut: a SUMMARY counting a failure was not a failure")
         check_runtests_ran_none(root, fuchsia_dir, failures)
+        check_libtest_name_matched_none(root, fuchsia_dir, failures)
         check_backend_switch_keeps_logs(root, fuchsia_dir, failures)
         check_venus_image_dir(root, failures)
         check_timeout_restarts_guest(root, fuchsia_dir, failures)
