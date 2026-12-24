@@ -722,6 +722,9 @@ def parse_success_string(output, success_string):
     return STATUS_FAILED, "success string not found", None
 
 
+RUNTESTS_RAN_NONE = re.compile(r"^\s*SUMMARY: Ran 0 tests:", re.MULTILINE)
+
+
 def parse_result(parser, exit_code, timed_out, output="", success_string=None,
                  expect_exit_code=None, skip_exit_code=None):
     if timed_out:
@@ -741,6 +744,10 @@ def parse_result(parser, exit_code, timed_out, output="", success_string=None,
     # meant to be killed by the thing it is testing -- names the status it
     # expects. Left unset, success is 0 as it has always been.
     if expect_exit_code is None:
+        # runtests exits 0 when no test failed, so also when it found none: a
+        # directory that is missing, or a -t name that nothing has.
+        if exit_code == 0 and RUNTESTS_RAN_NONE.search(clean_text(output)):
+            return STATUS_FAILED, "runtests found no test to run", None
         status = status_from_exit_code(exit_code)
         if status == STATUS_FAILED:
             return status, "command exited with status {}".format(exit_code), None

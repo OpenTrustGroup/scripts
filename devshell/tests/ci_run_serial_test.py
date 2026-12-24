@@ -71,6 +71,10 @@ def fake_guest():
             elif words[0] == "say":
                 out(" ".join(words[1:]) + "\r\n")
                 rc = 0
+            elif words[0] == "runtests":
+                # As runtests: 0 when no test failed, also when it ran none.
+                out("\r\nSUMMARY: Ran {} tests: 0 failed (0.001 sec)\r\n".format(words[1]))
+                rc = 0
             elif words[0] == "exit_with":
                 rc = int(words[1])
             elif words[0] == "kut":
@@ -240,6 +244,21 @@ def check_venus_fx_config(root, failures):
           os.path.join(fuchsia_dir, "out", "other.config"),
           "venus fx_config: fx saw FUCHSIA_CONFIG={!r}".format(
               read(seen).strip() if os.path.exists(seen) else None))
+
+
+def check_runtests_ran_none(root, fuchsia_dir, failures):
+    # runtests exits 0 when it finds no test, which must not pass.
+    backend = new_backend(root, fuchsia_dir, "runtests")
+    try:
+        results = {count: backend.run_test(make_test("t.run{}".format(count),
+                                                     "runtests {}".format(count), 10))
+                   for count in (0, 10)}
+    finally:
+        backend.close()
+    check(failures, results[0]["status"] == ci_run.STATUS_FAILED,
+          "runtests: a run of 0 tests reported {}".format(results[0]["status"]))
+    check(failures, results[10]["status"] == ci_run.STATUS_PASSED,
+          "runtests: a run of 10 tests reported {}".format(results[10]["status"]))
 
 
 class StdioVenusBackend(ci_run.VenusSerialBackend):
@@ -425,6 +444,7 @@ def main():
         check_venus_fx_config(root, failures)
         check(failures, check_kernel_ut_late_failure() == ci_run.STATUS_FAILED,
               "kernel ut: a SUMMARY counting a failure was not a failure")
+        check_runtests_ran_none(root, fuchsia_dir, failures)
         check_backend_switch_keeps_logs(root, fuchsia_dir, failures)
         check_venus_image_dir(root, failures)
         check_timeout_restarts_guest(root, fuchsia_dir, failures)
