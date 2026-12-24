@@ -235,6 +235,15 @@ def merge_test_defaults(manifest, test):
         value = merged[key]
         if value is not None and not isinstance(value, int):
             raise CiRunError("{} for {} must be an integer".format(key, merged["id"]))
+    skip_backends = merged.setdefault("skip_backends", {})
+    if not isinstance(skip_backends, dict) or not all(
+            isinstance(reason, str) and reason for reason in skip_backends.values()):
+        raise CiRunError("skip_backends for {} must map a backend to the reason".format(
+            merged["id"]))
+    for name in skip_backends:
+        if name not in manifest["backends"]:
+            raise CiRunError("skip_backends for {}: unknown backend {}".format(
+                merged["id"], name))
     # Retries are forbidden: a flaky test must be fixed, not masked by re-running
     # it. Reject any manifest that still tries to configure retries.
     for forbidden in ("retry_count", "retry_on_timeout"):
@@ -2120,6 +2129,22 @@ def run_disabled_test(test, logs_dir):
                        stdout_path, stderr_path, logs_dir)
 
 
+def run_backend_skipped_test(test, logs_dir):
+    """Skips a test on a backend its skip_backends names.
+
+    skip_backends maps a backend to why the test does not run there, such as
+    one too slow under emulation that runs on the lab board only. It is
+    checked after --backend-map, against the backend that would run the test,
+    so the same entry is skipped in QEMU and run on the board.
+    """
+    stdout_path, stderr_path = test_paths(test, logs_dir)
+    message = "skipped on {}: {}\n".format(
+        test["backend"], test["skip_backends"][test["backend"]])
+    write_logs(stdout_path, stderr_path, "", message)
+    return make_result(test, STATUS_SKIPPED, 0.0, None, message.strip(),
+                       stdout_path, stderr_path, logs_dir)
+
+
 def run_test_once(manifest, test, fuchsia_dir, logs_dir, qemu_backends, serial_backends):
     backends = manifest["backends"]
     backend_name = test["backend"]
@@ -2194,6 +2219,11 @@ def run_tests(manifest, tests, fuchsia_dir, out_dir):
             # base-infra flake), before any arch or backend handling.
             if test.get("disabled"):
                 results.append(run_disabled_test(test, logs_dir))
+                continue
+            # Skip tests the manifest keeps off this backend (after any
+            # --backend-map), before the backend boots for them.
+            if test["backend"] in test["skip_backends"]:
+                results.append(run_backend_skipped_test(test, logs_dir))
                 continue
             # Skip tests that require a different target arch (e.g. arm64-only
             # guest tests on an x64 target); they are not applicable, not failures.

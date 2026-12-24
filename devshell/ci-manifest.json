@@ -138,7 +138,8 @@
         "host.abi.zx_layout_selftest",
         "ci.selftest.board_serial",
         "ci.selftest.board_userboot",
-        "ci.selftest.serial"
+        "ci.selftest.serial",
+        "ci.selftest.skip_backends"
       ]
     },
     "venus_all": {
@@ -147,6 +148,7 @@
         "ci.selftest.board_serial",
         "ci.selftest.board_userboot",
         "ci.selftest.serial",
+        "ci.selftest.skip_backends",
         "ci.selftest.coverage_decode",
         "ci.selftest.python",
         "target.asan.c.bounds",
@@ -296,6 +298,16 @@
         "scripts/devshell/tests/ci_run_serial_test.py"
       ],
       "timeout_seconds": 300
+    },
+    {
+      "id": "ci.selftest.skip_backends",
+      "name": "CI skip_backends self-test",
+      "description": "Runs a test whose entry sets skip_backends: it is skipped, with the reason in the report, on the backend named there, runs when --backend-map moves it to another, and an unknown backend or a missing reason is refused.",
+      "command": [
+        "python3",
+        "scripts/devshell/tests/ci_run_skip_backends_test.py"
+      ],
+      "timeout_seconds": 60
     },
     {
       "id": "ci.selftest.discovery",

@@ -17,7 +17,8 @@ fx ci-run --test target.serial.true --out-dir out/ci
 
 The default manifest is `scripts/devshell/ci-manifest.json`. Each test entry
 defines `id`, `command`, `backend`, `parser`, `timeout_seconds`, and `required`,
-and may set `disabled` to skip the test. Suites list exact test ids or
+and may set `disabled` to skip the test, or `skip_backends` to skip it on some
+backends only. Suites list exact test ids or
 shell-style wildcard patterns. Suites may also define named `shards` that filter
 their members by backend, environment, shard tag, or member pattern. The initial
 suite inventory is:
@@ -288,6 +289,13 @@ fixed, not masked by re-running it. A test that cannot be made reliable in this
 environment may set `disabled: true` with a `disabled_reason`; it is then
 skipped -- not run and not counted as a failure -- rather than gating CI, and
 the reason is recorded in the report.
+
+A test that is worth running on one backend but not on another sets
+`skip_backends`, an object from a backend's name to the reason. The test is
+skipped, with the reason in the report, when it would run on a backend named
+there. `--backend-map` applies first: a test that names `venus-serial` there is
+skipped in QEMU and still runs on the lab board, where the board stage maps
+`venus-serial` to `mt8668-serial`. To run it in QEMU by hand, remove the entry.
 
 ## Shards
 
