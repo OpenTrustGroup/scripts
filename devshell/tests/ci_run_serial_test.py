@@ -19,6 +19,7 @@ is the fake guest itself, started through a fake `fx run`.
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -286,6 +287,31 @@ def check_backend_switch_keeps_logs(root, fuchsia_dir, failures):
           "switch: {} restarts counted, not 1".format(serial["venus-a"].restarts))
 
 
+def check_venus_image_dir(root, failures):
+    # Which build's image run-venus boots, with out/arm64 pointing at
+    # venus-hee, the project set last.
+    fuchsia_dir = os.path.join(root, "image")
+    out = os.path.join(fuchsia_dir, "out")
+    for name in ("venus-ci/arm64", "venus-hee/arm64", "venus-ci-cov"):
+        os.makedirs(os.path.join(out, name))
+        open(os.path.join(out, name, "bootdata-combo-qemu-virt.bin"), "w").close()
+    os.makedirs(os.path.join(out, "empty"))
+    os.symlink(os.path.join(out, "venus-hee", "arm64"), os.path.join(out, "arm64"))
+    lib = os.path.join(os.path.dirname(os.path.abspath(ci_run.__file__)), "venus_image.sh")
+    for project, build_dir, expected in (
+            ("venus-ci", "arm64", "venus-ci/arm64"),
+            ("venus-hee", "arm64", "venus-hee/arm64"),
+            ("venus-ci", "venus-ci-cov", "venus-ci-cov"),
+            ("venus-ci", "empty", "venus-ci/arm64")):
+        env = dict(os.environ, FUCHSIA_DIR=fuchsia_dir, FUCHSIA_ARCH="arm64",
+                   ZIRCON_PROJECT=project, FUCHSIA_BUILD_DIR=os.path.join(out, build_dir))
+        found = subprocess.run(
+            ["bash", "-c", '. "$1"; venus-hee-image-dir "$2"', "bash", lib, project],
+            env=env, stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+        check(failures, found == os.path.join(out, expected),
+              "image: {} set in out/{} boots {!r}".format(project, build_dir, found))
+
+
 def check_timeout_restarts_guest(root, fuchsia_dir, failures):
     backend = new_backend(root, fuchsia_dir, "restart")
     try:
@@ -400,6 +426,7 @@ def main():
         check(failures, check_kernel_ut_late_failure() == ci_run.STATUS_FAILED,
               "kernel ut: a SUMMARY counting a failure was not a failure")
         check_backend_switch_keeps_logs(root, fuchsia_dir, failures)
+        check_venus_image_dir(root, failures)
         check_timeout_restarts_guest(root, fuchsia_dir, failures)
         check_timeout_without_restart(root, fuchsia_dir, failures)
         check_restarts_are_capped(root, fuchsia_dir, failures)

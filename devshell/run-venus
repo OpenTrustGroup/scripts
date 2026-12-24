@@ -7,6 +7,7 @@
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"/lib/image_build_vars.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"/lib/expects.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"/lib/venus_image.sh
 source "${FUCHSIA_DIR}/buildtools/vars.sh"
 
 set -eE; [[ "${TRACE}" ]] && set -x; [[ "${TRACE_EXP}" ]] && EXPECT_OPT="-d"
@@ -107,13 +108,9 @@ fi
 # A build directory chosen by `fx set-venus ... OUTDIR` (e.g. an instrumented
 # out/venus-ci-cov beside the uninstrumented out/venus-ci that gates CI) keeps
 # the same zircon project, so the path above would boot the other directory's
-# image.  Prefer the configured build directory when it holds an HEE image; in
-# an ordinary checkout the two are the same directory.
-declare QEMU_HEE_IMAGE_DIR="${FUCHSIA_DIR}/out/${QEMU_HEE_PROJECT}/${FUCHSIA_ARCH}"
-if [[ "${ZIRCON_PROJECT}" != "venus-tee" &&
-      -f "${FUCHSIA_BUILD_DIR}/bootdata-combo-qemu-virt.bin" ]]; then
-  QEMU_HEE_IMAGE_DIR="${FUCHSIA_BUILD_DIR}"
-fi
+# image.  venus-hee-image-dir prefers a configured directory of its own.
+declare QEMU_HEE_IMAGE_DIR
+QEMU_HEE_IMAGE_DIR="$(venus-hee-image-dir "${QEMU_HEE_PROJECT}")"
 declare QEMU_ZIRCON_KERNEL_PATH="${QEMU_HEE_IMAGE_DIR}/bootdata-combo-qemu-virt.bin"
 declare QEMU_TEE_KERNEL_PATH="${FUCHSIA_DIR}/out/venus-tee/arm64/bootdata-combo-qemu-virt.bin"
 declare QEMU_OPTEE_KERNEL_PATH="${FUCHSIA_DIR}/prebuilts/optee/tee-pager_v2.bin"
