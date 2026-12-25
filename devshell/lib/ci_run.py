@@ -18,10 +18,14 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
 
+
+# The backend --serial uses: an MT8668 board on this machine's serial port.
+LOCAL_BOARD_BACKEND = "mt8668-tty"
 
 STATUS_FAILED = "failed"
 STATUS_PASSED = "passed"
@@ -1787,7 +1791,9 @@ class BoardSerialBackend(SerialQemuBackend):
     the console. "command" reaches the console -- typically
     `ssh <board host> board console --write`, which reads the lock token as
     its first line of stdin; the token comes from the environment variable
-    named by "token_env". Closing detaches; the board is left running.
+    named by "token_env". With "token_env" null there is no lock and no token:
+    the UART is on this machine, and "{device}" in "command" stands for the
+    port --serial names. Closing detaches; the board is left running.
 
     The MT8668 console differs from QEMU's in ways the runner has to absorb
     (all found on the board, OT-268):
@@ -1815,6 +1821,25 @@ class BoardSerialBackend(SerialQemuBackend):
         super().__init__(name, config, fuchsia_dir, logs_dir)
         self.dsr_answered = 0
         self.dsr_scan = b""
+        self.console_errors = None
+
+    def take_console_errors(self):
+        """What the console command wrote to stderr so far, now in the log too.
+
+        Kept apart from the board's output until then: that ends in a prompt,
+        with escape sequences and no newline, wherever the command gives up.
+        """
+        if not self.console_errors:
+            return ""
+        self.console_errors.seek(0)
+        text = self.console_errors.read().decode("utf-8", errors="replace")
+        self.console_errors.close()
+        self.console_errors = None
+        text = re.sub(r"[^\n\x20-\x7e]", "", clean_text(text))
+        if text and self.serial_log:
+            self.serial_log.write("\n" + text)
+            self.serial_log.flush()
+        return text
 
     def start(self):
         if self.boot_failure:
@@ -1824,28 +1849,42 @@ class BoardSerialBackend(SerialQemuBackend):
         command = self.config.get("command")
         if not isinstance(command, list) or not command:
             raise CiRunError("backend {}: command must be a non-empty list".format(self.name))
+        if any("{device}" in str(part) for part in command):
+            device = self.config.get("device")
+            if not device:
+                raise CiRunError("backend {}: name the board's serial port with "
+                                 "--serial".format(self.name))
+            command = [str(part).replace("{device}", device) for part in command]
         token_env = self.config.get("token_env", "BOARD_LOCK_TOKEN")
-        token = os.environ.get(token_env)
-        if not token:
+        token = os.environ.get(token_env) if token_env else None
+        if token_env and not token:
             self.boot_failure = BackendFailure(
                 STATUS_FAILED, "{} is not set: the board console needs the board lock "
                 "token".format(token_env))
             raise self.boot_failure
         self.serial_log = open(self.serial_log_path, "w", encoding="utf-8")
+        self.console_errors = tempfile.TemporaryFile()
         try:
             self.process = subprocess.Popen(
                 [str(part) for part in command],
                 cwd=self.fuchsia_dir,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=self.serial_log,
+                stderr=self.console_errors,
                 preexec_fn=os.setsid)
-            self.process.stdin.write((token + "\n").encode("ascii"))
-            self.process.stdin.flush()
+            if token:
+                self.process.stdin.write((token + "\n").encode("ascii"))
+                self.process.stdin.flush()
             self.sync_to_prompt(int(self.config.get("boot_timeout_seconds", 600)))
         except (BackendFailure, OSError) as error:
             if isinstance(error, BackendFailure):
                 self.boot_failure = error
+                if self.process and self.process.poll():
+                    # why the console command gave up, e.g. a port in use
+                    said = self.take_console_errors().strip().splitlines()
+                    if said:
+                        self.boot_failure = BackendFailure(
+                            error.status, "{}: {}".format(error.reason, said[-1][:300]))
             else:
                 self.boot_failure = BackendFailure(
                     STATUS_FAILED, "failed to attach to the board console: {}".format(error))
@@ -1975,6 +2014,7 @@ class BoardSerialBackend(SerialQemuBackend):
                     self.process.wait(timeout=5)
                 except (OSError, subprocess.SubprocessError):
                     pass
+        self.take_console_errors()
         if self.serial_log:
             self.serial_log.close()
 
@@ -2487,6 +2527,10 @@ def parse_args(argv):
                         help="run the selected tests that use backend FROM on backend TO "
                              "instead, e.g. venus-serial=mt8668-serial to run venus_all "
                              "on the lab board (repeatable)")
+    parser.add_argument("--serial", metavar="DEVICE",
+                        help="run the selected venus-serial tests on an MT8668 board whose "
+                             "UART is this machine's serial port DEVICE, e.g. /dev/ttyUSB0; "
+                             "the board must already run the test image (ci-runner.md)")
     return parser.parse_args(argv)
 
 
@@ -2504,6 +2548,36 @@ def apply_backend_map(manifest, tests, specs):
     for test in tests:
         if test.get("backend") in mapping:
             test["backend"] = mapping[test["backend"]]
+    return tests
+
+
+def apply_serial(manifest, tests, device):
+    """--serial DEVICE: the venus-serial tests on the board at DEVICE, no QEMU."""
+    if not device:
+        raise CiRunError("--serial: the port's name is empty")
+    backend = manifest["backends"].get(LOCAL_BOARD_BACKEND)
+    if backend is None:
+        raise CiRunError("--serial: the manifest has no backend {}".format(LOCAL_BOARD_BACKEND))
+    tests = apply_backend_map(
+        manifest, tests, ["venus-serial={}".format(LOCAL_BOARD_BACKEND)])
+    # A machine with only the board has no QEMU to boot the others in.
+    others = [test["id"] for test in tests
+              if test["backend"] not in (LOCAL_BOARD_BACKEND, "host")]
+    if others:
+        raise CiRunError("--serial runs no QEMU, which these tests need: {}; select the "
+                         "board's with --shard serial".format(", ".join(others)))
+    # A run that never opens the port must not pass for one on the board: host
+    # tests alone (the default suite), or board tests that are all skipped.
+    board = [test for test in tests if test["backend"] == LOCAL_BOARD_BACKEND]
+    if not any(not test.get("disabled") and LOCAL_BOARD_BACKEND not in test["skip_backends"]
+               for test in board):
+        skipped = "; ".join("{} is skipped: {}".format(
+            test["id"], test["skip_backends"].get(LOCAL_BOARD_BACKEND) or
+            test.get("disabled_reason") or "disabled") for test in board)
+        raise CiRunError("--serial: no selected test runs on the board{}; select them with "
+                         "--suite venus_all --shard serial, or --test".format(
+                             " ({})".format(skipped) if skipped else ""))
+    backend["device"] = device
     return tests
 
 
@@ -2533,6 +2607,8 @@ def main(argv):
 
     tests = resolve_selection(manifest, args.suite, args.test, args.shard)
     tests = apply_backend_map(manifest, tests, args.backend_map)
+    if args.serial is not None:
+        tests = apply_serial(manifest, tests, args.serial)
     # A test tagged with required_arch is only required on those target arches.
     # For example the guest virtualization test needs nested virtualization,
     # which only works on the arm64 EL2 target here, so it is required on arm64

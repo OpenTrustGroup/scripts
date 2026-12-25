@@ -159,6 +159,54 @@ fx ci-run --suite venus_all --backend-map venus-serial=mt8668-serial \
   --out-dir out/ci-mt8668 --junit
 ```
 
+### On a board's serial port
+
+A machine that has the MT8668 board's UART on a serial port of its own, and
+nothing else, runs the board's tests with `--serial`:
+
+```
+fx ci-run --suite venus_all --shard serial --serial /dev/ttyUSB0 \
+  --out-dir out/ci-mt8668 --junit
+```
+
+It needs Linux, Python 3 and this repository checked out as `scripts/`; no
+build, QEMU or network. Without the rest of the tree, run the runner itself
+from the directory that holds `scripts/`:
+
+```
+python3 scripts/devshell/lib/ci_run.py --fuchsia-dir . \
+  --suite venus_all --shard serial --serial /dev/ttyUSB0 --out-dir out/ci-mt8668
+```
+
+- First flash the board with gz-ci (`build/nebula/make-gz-ci.sh` makes it, and
+  `nbl_data.img`, the guests' images, from a `nora/build.sh --ci-mt8668`
+  build) and boot it to the shell's `$ ` prompt. ci-run flashes nothing.
+  Build it from the same release as this repository: a test that an older
+  image lacks fails, and one that an older kernel cannot run may hang.
+  gz-ci goes in the partition `yocto_system_b` and `nbl_data.img` in
+  `nbl_data`, and a production board does not boot gz-ci from there: that
+  takes the CI builds of the board's LK (`preloader_a`) and ATF (`tee_a`),
+  and a scatter file that lets `yocto_system_b` be written. Those are built
+  from the board's BSP and are not in this repository; ask whoever gave you
+  the BSP patches for the test image.
+- The port runs at 921600 8N1. The user needs access to it (the group
+  `dialout` on Debian and Ubuntu), and no terminal program may have it open:
+  it would take part of the board's output.
+- `--shard serial` selects every test the board runs from its shell. The rest
+  of venus_all is for the build machine: the host tests, and those that boot
+  QEMU. `--serial` refuses a test that needs QEMU.
+- `--test ID` in place of `--suite` and `--shard` runs one test.
+  `target.serial.true` takes a second and shows that the port works.
+- Tests that find nothing to run in the image are skipped, with the reason in
+  the report.
+- The result is the exit status, 0 when no required test failed, and
+  `report.json`, `junit.xml` and `logs/` in the output directory.
+- A test that times out leaves the board's shell busy, and the tests after it
+  fail too: reset the board before the next run.
+
+The backend is `mt8668-tty`, the same `board_serial` backend as CI's with
+`serial_console.py` as its command; `--backend-map` is not needed.
+
 A `venus_userboot` test needs its own boot, with `userboot=<command>
 userboot.shutdown` on the HEE's command line; the board has no `run-venus -K`.
 CI packs a second gz-ci with those arguments added to the board's command line
