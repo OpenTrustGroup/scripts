@@ -163,6 +163,7 @@
         "host.abi.zx_ir_selftest",
         "host.abi.zx_layout_selftest",
         "target.guest.fl_encrypted_round",
+        "target.guest.fl_llama_ffi_round",
         "target.guest.fl_llama_round",
         "target.guest.openddk_manager",
         "target.guest.vsock",
@@ -1125,6 +1126,26 @@
       "command": [
         "/system/test/rust/fl_encrypted_round_test",
         "edge_and_aggregator_complete_an_encrypted_round",
+        "--exact"
+      ]
+    },
+    {
+      "id": "target.guest.fl_llama_ffi_round",
+      "name": "encrypted federated-learning rounds of a llama.cpp model linked into fl_vm between two guests",
+      "description": "As target.guest.fl_llama_round, but fl_vm calls llama.cpp, linked into it, through a C function (--model llama-ffi) instead of running the program fl_llama. The model, texts, rounds and checks are the same.",
+      "backend": "venus-serial",
+      "environment": "guest",
+      "shard_tags": [
+        "serial",
+        "zenoh"
+      ],
+      "skip_backends": {
+        "venus-serial": "llama.cpp's training takes about 15 minutes under TCG; it runs on the MT8668 board, in about 5"
+      },
+      "timeout_seconds": 1500,
+      "command": [
+        "/system/test/rust/fl_encrypted_round_test",
+        "llama_ffi_model_learns_over_encrypted_rounds",
         "--exact"
       ]
     },
